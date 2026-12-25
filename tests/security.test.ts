@@ -164,3 +164,44 @@ test('source files do not log raw user emails or leak SARVAM_API_KEY to client c
     assert.ok(!content.includes('api-subscription-key'), `Client file references api-subscription-key header: ${rel}`);
   }
 });
+
+test('.gitignore excludes env and private credential files while keeping firebase-applet-config.json unignored', () => {
+  const gitignore = fs.readFileSync(path.resolve('.gitignore'), 'utf-8');
+  for (const entry of [
+    '.env',
+    '.env.local',
+    '.env.production.local',
+    '!.env.example',
+    '*service-account*.json',
+    '*firebase-adminsdk*.json',
+    '*.pem',
+    '*.key',
+  ]) {
+    assert.ok(gitignore.includes(entry), `.gitignore is missing required entry: ${entry}`);
+  }
+  assert.ok(
+    !gitignore.split(/\r?\n/).some((line) => line.trim() === 'firebase-applet-config.json'),
+    'firebase-applet-config.json must not be ignored in .gitignore'
+  );
+});
+
+test('app does not call Gemini Developer API or unrelated Google APIs with the Firebase key', () => {
+  const filesToCheck: string[] = [path.resolve('server.ts'), path.resolve('package.json')];
+  const srcFiles = fs.readdirSync(path.resolve('src'), { recursive: true }) as string[];
+  for (const rel of srcFiles) {
+    const full = path.resolve('src', rel);
+    if (fs.statSync(full).isFile() && /\.(ts|tsx)$/.test(rel)) {
+      filesToCheck.push(full);
+    }
+  }
+  for (const filePath of filesToCheck) {
+    const content = fs.readFileSync(filePath, 'utf-8');
+    assert.ok(!content.includes('GEMINI_API_KEY'), `Unexpected GEMINI_API_KEY reference in ${filePath}`);
+    assert.ok(!content.includes('@google/genai'), `Unexpected @google/genai reference in ${filePath}`);
+    assert.ok(
+      !content.includes('generativelanguage.googleapis.com'),
+      `Unexpected Gemini Developer API endpoint in ${filePath}`
+    );
+  }
+});
+

@@ -4,5 +4,31 @@ dist/
 coverage/
 .DS_Store
 *.log
+
+# Local environment & secret files (never commit real secrets)
+.env
+.env.local
+.env.development.local
+.env.production.local
+.env.*.local
 .env*
 !.env.example
+
+# Firebase / Google Cloud service-account & private credential files
+# (Do NOT ignore firebase-applet-config.json — it holds public client Firebase config.)
+*service-account*.json
+*serviceAccount*.json
+*firebase-adminsdk*.json
+google-services-private*.json
+*-credentials.json
+credentials.json
+secrets.json
+secrets.local.json
+.secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+

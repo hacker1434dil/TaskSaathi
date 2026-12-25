@@ -37,11 +37,28 @@ Firebase client configuration lives in `firebase-applet-config.json` (generated 
 - `authDomain`
 - `firestoreDatabaseId`
 
-The Express backend reads only `projectId` from `firebase-applet-config.json` to verify Firebase ID tokens via `firebase-admin/auth` (`verifyIdToken`), which requires no IAM permissions.
+The Express backend reads `firebase-applet-config.json` only to confirm config presence and pass `projectId` to `firebase-admin/app` for `verifyIdToken()` (which requires no IAM permissions or service-account private key).
+
+### Firebase Web API Key & GitHub Secret Scanning
+
+`firebase-applet-config.json` intentionally contains a **public Firebase Web API key** (`apiKey`). Unlike private server secrets, Firebase Web API keys are embedded into the browser bundle by design to identify your Firebase project when calling Firebase Authentication and Cloud Firestore.
+
+- **Do not delete `apiKey` from `firebase-applet-config.json`**, or Firebase Sign-In and Firestore will stop working.
+- **Do not commit private secrets.** `SARVAM_API_KEY`, `.env*` files (except `.env.example`), Firebase Admin service-account JSON files, and `*.pem` / `*.key` credentials are excluded via `.gitignore` and must never be committed.
+- **How to secure the public Firebase Web API key in Google Cloud Console:**
+  1. Go to **Google Cloud Console → APIs & Services → Credentials** and select the browser API key matching `firebase-applet-config.json`.
+  2. Under **Application restrictions**, choose **Websites (HTTP referrers)** and allow only your localhost, preview, and production app origins.
+  3. Under **API restrictions**, choose **Restrict key** and allow only the Firebase services this app uses (Identity Toolkit API, Token Service API, Cloud Firestore API, Firebase Installations API if enabled). Do **not** enable Gemini Developer API, Maps, YouTube, or other unrelated billable APIs on this key.
+  4. In **Firebase Console → Authentication → Settings → Authorized domains**, ensure only trusted app domains are listed.
+  5. If you ever suspect the key was abused on an unrestricted API, rotate the key in Google Cloud Console, update `firebase-applet-config.json`, and apply the restrictions above before deploying.
+- **Note on GitHub Secret Scanning:** Because GitHub automatically flags `AIza...` strings even for public Firebase Web API keys, verify the flagged value matches your Firebase Web API key, apply the Cloud Console restrictions above, and close the alert as a restricted/public Firebase client key if no private credentials were committed.
+
+### Firestore Security Rules
 
 Deploy Firestore security rules from `firestore.rules` before sharing broadly:
 - Collections: `users`, `userPreferences`, `tasks`, `dailyPlans`, `focusSessions`, `reminders`
 - Every collection restricts read/write access to the authenticated, email-verified owner UID.
+- TaskSaathi does **not** use the Firebase API key to call Gemini Developer API or any unrelated Google AI/billable service; all AI requests go exclusively to Sarvam AI through `server.ts`.
 
 ## Scripts
 
