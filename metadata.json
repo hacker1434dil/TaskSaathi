@@ -1,0 +1,6 @@
+{
+  "name": "TaskSaathi – Your AI Daily Productivity Assistant",
+  "description": "Small steps. Real progress. AI daily productivity assistant with smart planning, task breakdowns, procrastination coaching, voice commands, and focus sessions powered by Sarvam AI.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": []
+}

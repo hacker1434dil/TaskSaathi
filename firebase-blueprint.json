@@ -1,0 +1,210 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated user profile isolated by Firebase UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254, "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 1024, "pattern": "^$|^https://.*" },
+        "demoSeeded": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "photoURL", "demoSeeded", "createdAt", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Per-user language, voice, theme, focus, and notification preferences.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["en-IN", "hi-IN", "bn-IN", "gu-IN", "kn-IN", "ml-IN", "mr-IN", "od-IN", "pa-IN", "ta-IN", "te-IN"]
+        },
+        "ttsSpeaker": {
+          "type": "string",
+          "enum": ["shubh_enhi_ads", "simran_en_customer", "kavya_hi_conversational", "ishita_hi_devotional"]
+        },
+        "ttsAutoSpeak": { "type": "boolean" },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "notificationsEnabled": { "type": "boolean" },
+        "defaultFocusMinutes": { "type": "number" },
+        "defaultShortBreakMinutes": { "type": "number" },
+        "defaultLongBreakMinutes": { "type": "number" },
+        "workdayStart": { "type": "string", "maxLength": 5, "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" },
+        "workdayEnd": { "type": "string", "maxLength": 5, "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" },
+        "preferredBreakMinutes": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "preferredLanguage",
+        "ttsSpeaker",
+        "ttsAutoSpeak",
+        "theme",
+        "notificationsEnabled",
+        "defaultFocusMinutes",
+        "defaultShortBreakMinutes",
+        "defaultLongBreakMinutes",
+        "workdayStart",
+        "workdayEnd",
+        "preferredBreakMinutes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "User task with priority, deadline, category, bounded subtasks (every index 0..24 validated in firestore.rules), and reminder settings.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+        "status": { "type": "string", "enum": ["pending", "completed"] },
+        "category": { "type": "string", "enum": ["Study", "Work", "Personal", "Health", "Other"] },
+        "dueDate": { "type": "string", "maxLength": 10, "pattern": "^$|^\\d{4}-\\d{2}-\\d{2}$" },
+        "dueTime": { "type": "string", "maxLength": 5, "pattern": "^$|^([01]\\d|2[0-3]):[0-5]\\d$" },
+        "reminderTime": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^$|^\\d{4}-\\d{2}-\\d{2}T([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d{1,3})?Z?)?$"
+        },
+        "reminderStatus": { "type": "string", "enum": ["none", "scheduled", "delivered"] },
+        "estimatedMinutes": { "type": "number" },
+        "subtasks": {
+          "type": "array",
+          "description": "Bounded list of up to 25 subtask maps { id: [a-zA-Z0-9_-]{1,64}, title: string(1..200), completed: bool }."
+        },
+        "completedDateKey": { "type": "string", "maxLength": 10, "pattern": "^$|^\\d{4}-\\d{2}-\\d{2}$" },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "description",
+        "notes",
+        "priority",
+        "status",
+        "category",
+        "dueDate",
+        "dueTime",
+        "reminderTime",
+        "reminderStatus",
+        "estimatedMinutes",
+        "subtasks",
+        "completedDateKey",
+        "isDemo",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyPlan": {
+      "title": "DailyPlan",
+      "description": "Accepted AI-generated or sample daily schedule. Recommended future migration: move slots to /dailyPlans/{planId}/slots/{slotId} for exhaustive nested step validation in Firestore Rules.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "planTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "summary": { "type": "string", "maxLength": 1200 },
+        "targetDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "availableStart": { "type": "string", "maxLength": 5, "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" },
+        "availableEnd": { "type": "string", "maxLength": 5, "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" },
+        "slots": {
+          "type": "array",
+          "description": "Bounded list of up to 30 schedule slot maps { id, title, type, priority, estimatedMinutes, scheduledStart, scheduledEnd, steps(<=12) }."
+        },
+        "accepted": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "planTitle",
+        "summary",
+        "targetDate",
+        "availableStart",
+        "availableEnd",
+        "slots",
+        "accepted",
+        "isDemo",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FocusSession": {
+      "title": "FocusSession",
+      "description": "Immutable completed Pomodoro focus session record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "taskTitle": { "type": "string", "maxLength": 160 },
+        "mode": { "type": "string", "enum": ["focus", "short_break", "long_break"] },
+        "durationMinutes": { "type": "number" },
+        "completedMinutes": { "type": "number" },
+        "dateKey": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "taskId", "taskTitle", "mode", "durationMinutes", "completedMinutes", "dateKey", "createdAt"]
+    },
+    "Reminder": {
+      "title": "Reminder",
+      "description": "Scheduled, delivered, or dismissed task reminder record synchronized atomically with tasks.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "scheduledFor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d{1,3})?Z?)?$"
+        },
+        "dateKey": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": { "type": "string", "enum": ["scheduled", "delivered", "dismissed"] },
+        "channel": { "type": "string", "enum": ["in_app", "browser_active", "fcm_pending"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "taskId", "title", "scheduledFor", "dateKey", "status", "channel", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "User" },
+      "description": "Private user profile keyed by Firebase Auth UID."
+    },
+    "/userPreferences/{userId}": {
+      "schema": { "$ref": "UserPreferences" },
+      "description": "Per-user preferences keyed by Firebase Auth UID."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "Task" },
+      "description": "Owner-isolated user tasks."
+    },
+    "/dailyPlans/{planId}": {
+      "schema": { "$ref": "DailyPlan" },
+      "description": "Accepted daily plans owned by the user."
+    },
+    "/focusSessions/{sessionId}": {
+      "schema": { "$ref": "FocusSession" },
+      "description": "Completed focus timer sessions owned by the user."
+    },
+    "/reminders/{reminderId}": {
+      "schema": { "$ref": "Reminder" },
+      "description": "Task reminders tracking scheduled vs delivered vs dismissed status."
+    }
+  }
+}

@@ -1,0 +1,401 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimeKey(val) {
+      return val is string && val.size() <= 5 && val.matches('^$|^([01]\\d|2[0-3]):[0-5]\\d$');
+    }
+
+    function isValidStrictTime(val) {
+      return val is string && val.size() == 5 && val.matches('^([01]\\d|2[0-3]):[0-5]\\d$');
+    }
+
+    function isValidDateKey(val) {
+      return val is string && val.size() <= 10 && val.matches('^$|^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidDateTimeKey(val) {
+      return val is string
+        && val.size() <= 32
+        && (val == '' || val.matches('^\\d{4}-\\d{2}-\\d{2}T([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d{1,3})?Z?)?$'));
+    }
+
+    function isValidUser(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'demoSeeded', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'demoSeeded', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.photoURL is string && data.photoURL.size() <= 1024
+        && (data.photoURL == '' || data.photoURL.matches('^https://.*'))
+        && data.demoSeeded is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPreferences(data, uid) {
+      return data.keys().hasAll([
+          'ownerId', 'preferredLanguage', 'ttsSpeaker', 'ttsAutoSpeak', 'theme',
+          'notificationsEnabled', 'defaultFocusMinutes', 'defaultShortBreakMinutes',
+          'defaultLongBreakMinutes', 'workdayStart', 'workdayEnd',
+          'preferredBreakMinutes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'preferredLanguage', 'ttsSpeaker', 'ttsAutoSpeak', 'theme',
+          'notificationsEnabled', 'defaultFocusMinutes', 'defaultShortBreakMinutes',
+          'defaultLongBreakMinutes', 'workdayStart', 'workdayEnd',
+          'preferredBreakMinutes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == uid && isValidId(data.ownerId)
+        && data.preferredLanguage in ['en-IN', 'hi-IN', 'bn-IN', 'gu-IN', 'kn-IN', 'ml-IN', 'mr-IN', 'od-IN', 'pa-IN', 'ta-IN', 'te-IN']
+        && data.ttsSpeaker in ['shubh_enhi_ads', 'simran_en_customer', 'kavya_hi_conversational', 'ishita_hi_devotional']
+        && data.ttsAutoSpeak is bool
+        && data.theme in ['light', 'dark']
+        && data.notificationsEnabled is bool
+        && data.defaultFocusMinutes is number && data.defaultFocusMinutes >= 1 && data.defaultFocusMinutes <= 180
+        && data.defaultShortBreakMinutes is number && data.defaultShortBreakMinutes >= 1 && data.defaultShortBreakMinutes <= 60
+        && data.defaultLongBreakMinutes is number && data.defaultLongBreakMinutes >= 1 && data.defaultLongBreakMinutes <= 90
+        && isValidStrictTime(data.workdayStart)
+        && isValidStrictTime(data.workdayEnd)
+        && data.preferredBreakMinutes is number && data.preferredBreakMinutes >= 0 && data.preferredBreakMinutes <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubtaskItem(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'title', 'completed'])
+        && item.keys().hasOnly(['id', 'title', 'completed'])
+        && item.id is string && item.id.size() >= 1 && item.id.size() <= 64
+        && item.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && item.title is string && item.title.size() >= 1 && item.title.size() <= 200
+        && item.completed is bool;
+    }
+
+    // Validates EVERY subtask index from 0 to 24 (Firestore Rules has no loop syntax).
+    function isValidSubtaskList(list) {
+      return list is list
+        && list.size() <= 25
+        && (list.size() <= 0 || isValidSubtaskItem(list[0]))
+        && (list.size() <= 1 || isValidSubtaskItem(list[1]))
+        && (list.size() <= 2 || isValidSubtaskItem(list[2]))
+        && (list.size() <= 3 || isValidSubtaskItem(list[3]))
+        && (list.size() <= 4 || isValidSubtaskItem(list[4]))
+        && (list.size() <= 5 || isValidSubtaskItem(list[5]))
+        && (list.size() <= 6 || isValidSubtaskItem(list[6]))
+        && (list.size() <= 7 || isValidSubtaskItem(list[7]))
+        && (list.size() <= 8 || isValidSubtaskItem(list[8]))
+        && (list.size() <= 9 || isValidSubtaskItem(list[9]))
+        && (list.size() <= 10 || isValidSubtaskItem(list[10]))
+        && (list.size() <= 11 || isValidSubtaskItem(list[11]))
+        && (list.size() <= 12 || isValidSubtaskItem(list[12]))
+        && (list.size() <= 13 || isValidSubtaskItem(list[13]))
+        && (list.size() <= 14 || isValidSubtaskItem(list[14]))
+        && (list.size() <= 15 || isValidSubtaskItem(list[15]))
+        && (list.size() <= 16 || isValidSubtaskItem(list[16]))
+        && (list.size() <= 17 || isValidSubtaskItem(list[17]))
+        && (list.size() <= 18 || isValidSubtaskItem(list[18]))
+        && (list.size() <= 19 || isValidSubtaskItem(list[19]))
+        && (list.size() <= 20 || isValidSubtaskItem(list[20]))
+        && (list.size() <= 21 || isValidSubtaskItem(list[21]))
+        && (list.size() <= 22 || isValidSubtaskItem(list[22]))
+        && (list.size() <= 23 || isValidSubtaskItem(list[23]))
+        && (list.size() <= 24 || isValidSubtaskItem(list[24]));
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'description', 'notes', 'priority', 'status',
+          'category', 'dueDate', 'dueTime', 'reminderTime', 'reminderStatus',
+          'estimatedMinutes', 'subtasks', 'completedDateKey', 'isDemo',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'description', 'notes', 'priority', 'status',
+          'category', 'dueDate', 'dueTime', 'reminderTime', 'reminderStatus',
+          'estimatedMinutes', 'subtasks', 'completedDateKey', 'isDemo',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.description is string && data.description.size() <= 1000
+        && data.notes is string && data.notes.size() <= 2000
+        && data.priority in ['high', 'medium', 'low']
+        && data.status in ['pending', 'completed']
+        && data.category in ['Study', 'Work', 'Personal', 'Health', 'Other']
+        && isValidDateKey(data.dueDate)
+        && isValidTimeKey(data.dueTime)
+        && isValidDateTimeKey(data.reminderTime)
+        && data.reminderStatus in ['none', 'scheduled', 'delivered']
+        && (data.reminderStatus != 'scheduled' || data.reminderTime.size() > 0)
+        && data.estimatedMinutes is number && data.estimatedMinutes >= 0 && data.estimatedMinutes <= 1440
+        && isValidSubtaskList(data.subtasks)
+        && isValidDateKey(data.completedDateKey)
+        && data.isDemo is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStepList(steps) {
+      return steps is list
+        && steps.size() <= 12
+        && (steps.size() <= 0 || (steps[0] is string && steps[0].size() >= 1 && steps[0].size() <= 240))
+        && (steps.size() <= 1 || (steps[steps.size() - 1] is string && steps[steps.size() - 1].size() >= 1 && steps[steps.size() - 1].size() <= 240));
+    }
+
+    function isValidSlotItem(slot) {
+      return slot is map
+        && slot.keys().hasAll(['id', 'title', 'type', 'priority', 'estimatedMinutes', 'scheduledStart', 'scheduledEnd', 'steps'])
+        && slot.keys().hasOnly(['id', 'title', 'type', 'priority', 'estimatedMinutes', 'scheduledStart', 'scheduledEnd', 'steps'])
+        && slot.id is string && slot.id.size() >= 1 && slot.id.size() <= 64
+        && slot.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && slot.title is string && slot.title.size() >= 1 && slot.title.size() <= 160
+        && slot.type in ['task', 'break']
+        && slot.priority in ['high', 'medium', 'low']
+        && slot.estimatedMinutes is number && slot.estimatedMinutes >= 1 && slot.estimatedMinutes <= 600
+        && isValidStrictTime(slot.scheduledStart)
+        && isValidStrictTime(slot.scheduledEnd)
+        && slot.scheduledEnd > slot.scheduledStart
+        && isValidStepList(slot.steps);
+    }
+
+    // Firestore Rules does not support looping over nested arrays (30 slots x 12 steps exceeds
+    // the 1,000-expression runtime cap). Bounds and boundary slots are enforced here; see
+    // security_spec.md for the recommended /dailyPlans/{planId}/slots/{slotId} subcollection migration.
+    function isValidSlotList(list) {
+      return list is list
+        && list.size() <= 30
+        && (list.size() <= 0 || isValidSlotItem(list[0]))
+        && (list.size() <= 1 || isValidSlotItem(list[1]))
+        && (list.size() <= 2 || isValidSlotItem(list[list.size() - 1]));
+    }
+
+    function isValidDailyPlan(data) {
+      return data.keys().hasAll([
+          'ownerId', 'planTitle', 'summary', 'targetDate', 'availableStart',
+          'availableEnd', 'slots', 'accepted', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'planTitle', 'summary', 'targetDate', 'availableStart',
+          'availableEnd', 'slots', 'accepted', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.planTitle is string && data.planTitle.size() >= 1 && data.planTitle.size() <= 160
+        && data.summary is string && data.summary.size() <= 1200
+        && data.targetDate is string && data.targetDate.size() == 10 && data.targetDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && isValidStrictTime(data.availableStart)
+        && isValidStrictTime(data.availableEnd)
+        && data.availableEnd > data.availableStart
+        && isValidSlotList(data.slots)
+        && data.accepted is bool
+        && data.isDemo is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFocusSession(data) {
+      return data.keys().hasAll([
+          'ownerId', 'taskId', 'taskTitle', 'mode', 'durationMinutes',
+          'completedMinutes', 'dateKey', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'taskId', 'taskTitle', 'mode', 'durationMinutes',
+          'completedMinutes', 'dateKey', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.taskId is string && data.taskId.size() <= 128 && data.taskId.matches('^$|^[a-zA-Z0-9_\\-]+$')
+        && data.taskTitle is string && data.taskTitle.size() <= 160
+        && data.mode in ['focus', 'short_break', 'long_break']
+        && data.durationMinutes is number && data.durationMinutes >= 1 && data.durationMinutes <= 180
+        && data.completedMinutes is number && data.completedMinutes >= 1 && data.completedMinutes <= 180
+        && data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReminder(data) {
+      return data.keys().hasAll([
+          'ownerId', 'taskId', 'title', 'scheduledFor', 'dateKey',
+          'status', 'channel', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'taskId', 'title', 'scheduledFor', 'dateKey',
+          'status', 'channel', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.taskId is string && data.taskId.size() <= 128 && data.taskId.matches('^$|^[a-zA-Z0-9_\\-]+$')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.scheduledFor is string && data.scheduledFor.size() >= 1 && isValidDateTimeKey(data.scheduledFor)
+        && data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.status in ['scheduled', 'delivered', 'dismissed']
+        && data.channel in ['in_app', 'browser_active', 'fcm_pending']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Private user profiles (PII strictly isolated to owner)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'demoSeeded', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    // Per-user preferences
+    match /userPreferences/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidPreferences(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidPreferences(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'preferredLanguage', 'ttsSpeaker', 'ttsAutoSpeak', 'theme',
+          'notificationsEnabled', 'defaultFocusMinutes', 'defaultShortBreakMinutes',
+          'defaultLongBreakMinutes', 'workdayStart', 'workdayEnd',
+          'preferredBreakMinutes', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    // Tasks collection (owner-isolated)
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(taskId)
+        && isVerifiedUser()
+        && isValidTask(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(taskId)
+        && isVerifiedUser()
+        && isValidTask(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Edit task details or subtasks
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'notes', 'priority', 'category',
+            'dueDate', 'dueTime', 'reminderTime', 'reminderStatus',
+            'estimatedMinutes', 'subtasks', 'updatedAt'
+          ])
+          ||
+          // Action: Complete or restore task (with atomic reminderStatus sync)
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'completedDateKey', 'reminderStatus', 'updatedAt'
+          ])
+          ||
+          // Action: Mark reminder delivered
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'reminderStatus', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(taskId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+    }
+
+    // Daily plans collection
+    match /dailyPlans/{planId} {
+      allow get: if isValidId(planId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(planId)
+        && isVerifiedUser()
+        && isValidDailyPlan(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(planId)
+        && isVerifiedUser()
+        && isValidDailyPlan(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'planTitle', 'summary', 'slots', 'accepted', 'updatedAt'
+        ]);
+      allow delete: if isValidId(planId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+    }
+
+    // Focus sessions (append-only log, deletable by owner)
+    match /focusSessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(sessionId)
+        && isVerifiedUser()
+        && isValidFocusSession(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(sessionId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+    }
+
+    // Reminders collection
+    match /reminders/{reminderId} {
+      allow get: if isValidId(reminderId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(reminderId)
+        && isVerifiedUser()
+        && isValidReminder(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(reminderId)
+        && isVerifiedUser()
+        && isValidReminder(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'scheduledFor', 'dateKey', 'status', 'channel', 'updatedAt'
+        ]);
+      allow delete: if isValidId(reminderId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+    }
+  }
+}
