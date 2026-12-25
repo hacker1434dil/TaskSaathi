@@ -1,5 +1,10 @@
 import 'dotenv/config';
 import express, { type Request, type Response, type NextFunction } from 'express';
+import {
+  rateLimit,
+  type AugmentedRequest,
+  type RateLimitExceededEventHandler,
+} from 'express-rate-limit';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +19,10 @@ import {
   sanitizeUploadFilename,
   validateAudioUpload,
 } from './src/lib/audioValidation.ts';
+import {
+  getValidatedSarvamEndpoint,
+  type SarvamEndpointKey,
+} from './src/lib/sarvamConfig.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -100,11 +109,117 @@ interface AuthedRequest extends Request {
   uid?: string;
 }
 
-// Per-UID sliding-window rate limiter (20 AI/voice requests per minute) with bounded memory & periodic cleanup.
-const rateLimitStore = new Map<string, number[]>();
-const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX = 20;
+function parsePositiveIntEnv(
+  name: string,
+  fallback: number,
+  min: number,
+  max: number
+): number {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  if (!/^\d+$/.test(raw)) {
+    console.warn(`Invalid integer for ${name}; using default ${fallback}.`);
+    return fallback;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    console.warn(`${name} must be between ${min} and ${max}; using default ${fallback}.`);
+    return fallback;
+  }
+  return parsed;
+}
+
+/**
+ * Parses the TRUST_PROXY env var strictly.
+ * - Unset/empty: defaults to 1 (single managed reverse-proxy hop, e.g. Cloud Run / AI Studio).
+ * - 'false' or '0': disables proxy trust (use direct socket IP).
+ * - Integer 1..5: trusts only the rightmost N proxy hops (prevents spoofed X-Forwarded-For prefixes).
+ * Never returns boolean `true` or wildcard hop trust.
+ */
+function parseTrustProxySetting(raw: string | undefined): number | false {
+  const value = raw?.trim().toLowerCase();
+  if (!value) return 1;
+  if (value === 'false' || value === '0') return false;
+  if (/^\d+$/.test(value)) {
+    const hops = Number.parseInt(value, 10);
+    if (hops >= 1 && hops <= 5) return hops;
+  }
+  console.warn(
+    `Unsafe or invalid TRUST_PROXY value "${raw}"; falling back to 1 trusted proxy hop. Use 'false', '0', or an integer from 1 to 5.`
+  );
+  return 1;
+}
+
+// Configurable rate-limit thresholds.
+// Defaults account for shared campus, office, and home NAT IP addresses while capping abuse.
+//
+// Scalability note: Both `express-rate-limit`'s default MemoryStore and `rateLimitStore` below
+// are process-local in-memory stores. They enforce limits accurately for single-instance
+// deployments (such as AI Studio preview or Cloud Run with max-instances=1). If scaling
+// horizontally across multiple server instances, replace both stores with a shared store
+// (for example, `rate-limit-redis` backed by Redis / Cloud Memorystore).
+const RATE_LIMIT_WINDOW_MS = parsePositiveIntEnv('USER_RATE_LIMIT_WINDOW_MS', 60_000, 1_000, 3_600_000);
+const RATE_LIMIT_MAX = parsePositiveIntEnv('USER_RATE_LIMIT_MAX', 20, 1, 1_000);
 const RATE_LIMIT_MAX_BUCKETS = 2000;
+
+const AI_IP_RATE_LIMIT_WINDOW_MS = parsePositiveIntEnv('AI_RATE_LIMIT_WINDOW_MS', 60_000, 1_000, 3_600_000);
+const AI_IP_RATE_LIMIT_MAX = parsePositiveIntEnv('AI_IP_RATE_LIMIT_MAX', 120, 1, 10_000);
+
+const VOICE_IP_RATE_LIMIT_WINDOW_MS = parsePositiveIntEnv('VOICE_RATE_LIMIT_WINDOW_MS', 60_000, 1_000, 3_600_000);
+const VOICE_IP_RATE_LIMIT_MAX = parsePositiveIntEnv('VOICE_IP_RATE_LIMIT_MAX', 90, 1, 10_000);
+
+const SPA_IP_RATE_LIMIT_WINDOW_MS = parsePositiveIntEnv('SPA_RATE_LIMIT_WINDOW_MS', 60_000, 1_000, 3_600_000);
+const SPA_IP_RATE_LIMIT_MAX = parsePositiveIntEnv('SPA_IP_RATE_LIMIT_MAX', 300, 1, 50_000);
+
+function createRateLimitHandler(message: string): RateLimitExceededEventHandler {
+  return (req, res, _next, options) => {
+    const info = (req as AugmentedRequest).rateLimit;
+    const resetMs = info?.resetTime ? info.resetTime.getTime() - Date.now() : options.windowMs;
+    const retryAfterSec = Math.max(1, Math.ceil(Math.max(0, resetMs) / 1000));
+    res.setHeader('Retry-After', String(retryAfterSec));
+    res.status(429).json({
+      error: 'RATE_LIMITED',
+      message,
+      retryAfterSec,
+    });
+  };
+}
+
+// Layer 1 (pre-auth): IP-based rate limiters protect Firebase verifyIdToken(), multer uploads,
+// upstream Sarvam quota, and SPA fallback file serving.
+const aiIpRateLimiter = rateLimit({
+  windowMs: AI_IP_RATE_LIMIT_WINDOW_MS,
+  limit: AI_IP_RATE_LIMIT_MAX,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  handler: createRateLimitHandler(
+    'Too many AI requests from this network. Please wait a moment and try again.'
+  ),
+});
+
+const voiceIpRateLimiter = rateLimit({
+  windowMs: VOICE_IP_RATE_LIMIT_WINDOW_MS,
+  limit: VOICE_IP_RATE_LIMIT_MAX,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  handler: createRateLimitHandler(
+    'Too many voice requests from this network. Please wait a moment and try again.'
+  ),
+});
+
+const spaRateLimiter = rateLimit({
+  windowMs: SPA_IP_RATE_LIMIT_WINDOW_MS,
+  limit: SPA_IP_RATE_LIMIT_MAX,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  handler: createRateLimitHandler(
+    'Too many page requests from this network. Please wait a moment and refresh.'
+  ),
+});
+
+// Layer 2 (post-auth): Per-UID sliding-window rate limiter (default 20 AI/voice requests per minute)
+// with bounded memory & periodic cleanup. Process-local in-memory store; see scalability note above.
+const rateLimitStore = new Map<string, number[]>();
 
 function pruneRateLimitStore(now = Date.now()): void {
   for (const [key, timestamps] of rateLimitStore.entries()) {
@@ -224,6 +339,7 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
       res.status(429).json({
         error: 'RATE_LIMITED',
         message: 'Too many AI requests in a short time. Please wait a moment and try again.',
+        retryAfterSec: rate.retryAfterSec,
       });
       return;
     }
@@ -273,6 +389,23 @@ function extractJsonObject(raw: string): unknown {
   }
 }
 
+async function fetchSarvam(
+  endpoint: SarvamEndpointKey,
+  apiKey: string,
+  init: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> }
+): Promise<globalThis.Response> {
+  // Always resolve against the fixed allowlist and verify with the built-in URL parser
+  // before attaching the subscription key or issuing the request.
+  const endpointUrl = getValidatedSarvamEndpoint(endpoint);
+  return fetch(endpointUrl, {
+    ...init,
+    headers: {
+      ...init.headers,
+      'api-subscription-key': apiKey,
+    },
+  });
+}
+
 async function callSarvamChat(
   systemPrompt: string,
   userPrompt: string,
@@ -291,10 +424,9 @@ async function callSarvamChat(
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 35_000);
     try {
-      return await fetch('https://api.sarvam.ai/v2/chat/completions', {
+      return await fetchSarvam('chatCompletions', apiKey, {
         method: 'POST',
         headers: {
-          'api-subscription-key': apiKey,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
@@ -582,7 +714,7 @@ function normalizeScheduleSlots(
 
 const app = express();
 app.disable('x-powered-by');
-app.set('trust proxy', 1);
+app.set('trust proxy', parseTrustProxySetting(process.env.TRUST_PROXY));
 
 // Security headers (iframe-safe and Google signInWithPopup compatible)
 app.use((req: Request, res: Response, next: NextFunction) => {
@@ -621,7 +753,7 @@ app.get('/api/health', (_req: Request, res: Response) => {
 });
 
 // 1. AI Daily Planner
-app.post('/api/ai/plan', requireAuth, async (req: AuthedRequest, res: Response) => {
+app.post('/api/ai/plan', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const input = planRequestSchema.parse(req.body);
     const startMin = timeToMinutes(input.availableStart);
@@ -704,7 +836,7 @@ app.post('/api/ai/plan', requireAuth, async (req: AuthedRequest, res: Response) 
 });
 
 // 2. AI Task Breakdown
-app.post('/api/ai/breakdown', requireAuth, async (req: AuthedRequest, res: Response) => {
+app.post('/api/ai/breakdown', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const input = breakdownRequestSchema.parse(req.body);
     const systemPrompt = [
@@ -734,7 +866,7 @@ app.post('/api/ai/breakdown', requireAuth, async (req: AuthedRequest, res: Respo
 });
 
 // 3. Procrastination Coach
-app.post('/api/ai/coach', requireAuth, async (req: AuthedRequest, res: Response) => {
+app.post('/api/ai/coach', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const input = coachRequestSchema.parse(req.body);
     const systemPrompt = [
@@ -760,7 +892,7 @@ app.post('/api/ai/coach', requireAuth, async (req: AuthedRequest, res: Response)
 });
 
 // 4. Voice Command Intent Interpreter
-app.post('/api/ai/interpret-command', requireAuth, async (req: AuthedRequest, res: Response) => {
+app.post('/api/ai/interpret-command', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const input = interpretCommandSchema.parse(req.body);
     const taskListText =
@@ -840,7 +972,7 @@ app.post('/api/ai/interpret-command', requireAuth, async (req: AuthedRequest, re
 });
 
 // 5. Ask TaskSaathi AI Assistant (Dashboard)
-app.post('/api/ai/assistant', requireAuth, async (req: AuthedRequest, res: Response) => {
+app.post('/api/ai/assistant', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const input = assistantSchema.parse(req.body);
     const systemPrompt = [
@@ -865,7 +997,7 @@ app.post('/api/ai/assistant', requireAuth, async (req: AuthedRequest, res: Respo
 });
 
 // 6. Weekly Productivity Summary (Insights)
-app.post('/api/ai/weekly-summary', requireAuth, async (req: AuthedRequest, res: Response) => {
+app.post('/api/ai/weekly-summary', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const input = weeklySummarySchema.parse(req.body);
     const systemPrompt = [
@@ -896,6 +1028,7 @@ app.post('/api/ai/weekly-summary', requireAuth, async (req: AuthedRequest, res: 
 // 7. Saaras v4 Speech-to-Text
 app.post(
   '/api/voice/transcribe',
+  voiceIpRateLimiter,
   requireAuth,
   (req: AuthedRequest, res: Response, next: NextFunction) => {
     upload.single('file')(req, res, (err: unknown) => {
@@ -962,11 +1095,8 @@ app.post(
     const timeout = setTimeout(() => controller.abort(), 30_000);
 
     try {
-      const response = await fetch('https://api.sarvam.ai/speech-to-text', {
+      const response = await fetchSarvam('speechToText', apiKey, {
         method: 'POST',
-        headers: {
-          'api-subscription-key': apiKey,
-        },
         body: formData,
         signal: controller.signal,
       });
@@ -1017,7 +1147,7 @@ app.post(
 );
 
 // 8. Bulbul v4 Flash Text-to-Speech
-app.post('/api/voice/speak', requireAuth, async (req: AuthedRequest, res: Response) => {
+app.post('/api/voice/speak', voiceIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
   const apiKey = getSarvamKey();
   if (!apiKey) {
     sendSarvamMissing(res);
@@ -1036,10 +1166,9 @@ app.post('/api/voice/speak', requireAuth, async (req: AuthedRequest, res: Respon
   const timeout = setTimeout(() => controller.abort(), 25_000);
 
   try {
-    const response = await fetch('https://api.sarvam.ai/text-to-speech', {
+    const response = await fetchSarvam('textToSpeech', apiKey, {
       method: 'POST',
       headers: {
-        'api-subscription-key': apiKey,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
@@ -1135,7 +1264,7 @@ async function startServer() {
       throw new Error('Production build missing at dist/index.html. Run "npm run build" before starting in production.');
     }
     app.use(express.static(distPath));
-    app.get('*', (_req: Request, res: Response) => {
+    app.get('*', spaRateLimiter, (_req: Request, res: Response) => {
       res.sendFile(path.resolve(distPath, 'index.html'));
     });
   }

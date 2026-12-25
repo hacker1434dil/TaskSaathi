@@ -9,7 +9,9 @@
     "start": "node server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json"
+    "lint": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
+    "test:unit": "tsx --test tests/functional.test.ts tests/security.test.ts",
+    "test:api": "node --test tests/api-validation.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -19,6 +21,7 @@
     "dotenv": "^17.2.3",
     "eslint": "^10.17.0",
     "express": "^4.21.2",
+    "express-rate-limit": "^8.7.6",
     "firebase": "^13.5.1",
     "firebase-admin": "^14.7.0",
     "lucide-react": "^0.546.0",

@@ -60,24 +60,63 @@ Deploy Firestore security rules from `firestore.rules` before sharing broadly:
 - Every collection restricts read/write access to the authenticated, email-verified owner UID.
 - TaskSaathi does **not** use the Firebase API key to call Gemini Developer API or any unrelated Google AI/billable service; all AI requests go exclusively to Sarvam AI through `server.ts`.
 
-## Scripts
+## Scripts & Testing Workflow
+
+> Use `npm` (Node.js 22+). If you need to reinstall cleanly with the current peer-dependency ranges, pass `--legacy-peer-deps`.
+
+### 1. Install dependencies
 
 ```bash
-# Install dependencies (consistent with bun.lock)
-bun install
+npm install --legacy-peer-deps
+```
 
-# Start development server (Express + Vite middleware on port 3000)
-bun run dev
+### 2. Run unit tests (no server required)
 
-# Type-check frontend and backend
-bun run lint
+Runs `tests/functional.test.ts` and `tests/security.test.ts` using `tsx` and the built-in Node.js test runner:
 
-# Build production frontend bundle into dist/
-bun run build
+```bash
+npm run test:unit
+```
 
-# Start production server (Node 22+ native TS type stripping)
+### 3. Start the development server
+
+Starts Express + Vite middleware on `http://localhost:3000`:
+
+```bash
+npm run dev
+```
+
+### 4. Run API integration tests (server must be running)
+
+In a **second terminal** while the dev server is listening on port `3000` (or set `QA_BASE_URL` to another local test URL):
+
+```bash
+npm run test:api
+```
+
+These tests verify `/api/health` headers, unauthenticated `401` rejections on all AI/voice routes, malformed JSON handling, `express-rate-limit` headers, pre-auth `429` + `Retry-After` responses (using an isolated temporary production server with tight limits), SPA fallback throttling vs. static asset exemption, and `TRUST_PROXY` spoof resistance. They never modify real Firestore user data or call live Sarvam AI endpoints.
+
+### 5. Run TypeScript checks & Firestore rules lint
+
+```bash
+npm run lint
+npx eslint firestore.rules
+```
+
+### 6. Build and run production
+
+```bash
+npm run build
 NODE_ENV=production npm start
 ```
+
+### Optional: Firebase Emulator Suite (Firestore isolation testing)
+
+To test `firestore.rules` owner isolation locally against an emulator without touching real user data:
+
+1. Install **Java 21+** (required by the Firestore Emulator).
+2. Run `npx firebase emulators:start --only firestore,auth`.
+3. Run your emulator rules tests against the local emulator host (`FIRESTORE_EMULATOR_HOST=127.0.0.1:8080`), never against the production database ID in `firebase-applet-config.json`.
 
 ## API Routes
 

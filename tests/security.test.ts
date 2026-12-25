@@ -11,6 +11,13 @@ import {
   validateAudioUpload,
 } from '../src/lib/audioValidation.ts';
 import { sanitizeReminderTime, sanitizeSlots, sanitizeSubtasks } from '../src/lib/validation.ts';
+import {
+  getValidatedSarvamEndpoint,
+  isTrustedSarvamUrl,
+  parseAndValidateSarvamUrl,
+  SARVAM_ALLOWED_HOSTNAME,
+  SARVAM_ENDPOINTS,
+} from '../src/lib/sarvamConfig.ts';
 
 function padBytes(header: number[], total = 256): Uint8Array {
   const buf = new Uint8Array(total);
@@ -185,7 +192,77 @@ test('.gitignore excludes env and private credential files while keeping firebas
   );
 });
 
-test('app does not call Gemini Developer API or unrelated Google APIs with the Firebase key', () => {
+// ---------- 4. Outbound URL & Provider Validation ----------
+
+test('Sarvam endpoint validator accepts only official HTTPS api.sarvam.ai endpoints', () => {
+  for (const endpointUrl of Object.values(SARVAM_ENDPOINTS)) {
+    const parsed = parseAndValidateSarvamUrl(endpointUrl);
+    assert.equal(parsed.protocol, 'https:');
+    assert.equal(parsed.hostname, SARVAM_ALLOWED_HOSTNAME);
+    assert.equal(parsed.port, '');
+    assert.equal(parsed.username, '');
+    assert.equal(parsed.password, '');
+    assert.equal(isTrustedSarvamUrl(endpointUrl), true);
+  }
+
+  assert.equal(getValidatedSarvamEndpoint('chatCompletions'), 'https://api.sarvam.ai/v2/chat/completions');
+  assert.equal(getValidatedSarvamEndpoint('speechToText'), 'https://api.sarvam.ai/speech-to-text');
+  assert.equal(getValidatedSarvamEndpoint('textToSpeech'), 'https://api.sarvam.ai/text-to-speech');
+});
+
+test('Sarvam endpoint validator rejects insecure, spoofed, credentialed, wrong-port, and unexpected URLs', () => {
+  const rejectedUrls = [
+    // Non-HTTPS protocol
+    'http://api.sarvam.ai/v2/chat/completions',
+    'javascript:alert(1)',
+    'file:///etc/passwd',
+    // Wrong hostname (including Gemini Developer API and IP literals)
+    'https://generativelanguage.googleapis.com/v1/models',
+    'https://evil.example/v2/chat/completions',
+    'https://127.0.0.1/v2/chat/completions',
+    'https://[::1]/v2/chat/completions',
+    // Hostname containing api.sarvam.ai as part of another domain or backslash confusion
+    'https://api.sarvam.ai.evil.example/v2/chat/completions',
+    'https://evil-api.sarvam.ai/v2/chat/completions',
+    'https://sub.api.sarvam.ai/speech-to-text',
+    'https://api.sarvam.ai\\@evil.example/v2/chat/completions',
+    'https://evil.example/?next=https://api.sarvam.ai/v2/chat/completions',
+    // Embedded credentials
+    'https://user:pass@api.sarvam.ai/v2/chat/completions',
+    'https://api.sarvam.ai@evil.example/v2/chat/completions',
+    'https://token@api.sarvam.ai/speech-to-text',
+    // Unexpected ports
+    'https://api.sarvam.ai:8443/v2/chat/completions',
+    'https://api.sarvam.ai:8080/speech-to-text',
+    'https://api.sarvam.ai:80/text-to-speech',
+    // Unexpected paths, traversal, query strings, fragments, whitespace, and malformed input
+    'https://api.sarvam.ai/admin',
+    'https://api.sarvam.ai/v2/chat/completions/../admin',
+    'https://api.sarvam.ai/v2/chat/completions?debug=1',
+    'https://api.sarvam.ai/speech-to-text#section',
+    ' https://api.sarvam.ai/v2/chat/completions ',
+    'not-a-valid-url',
+    '',
+  ];
+
+  for (const candidate of rejectedUrls) {
+    assert.equal(isTrustedSarvamUrl(candidate), false, `Expected URL to be rejected: ${candidate}`);
+    assert.throws(() => parseAndValidateSarvamUrl(candidate), `Expected validator to throw for: ${candidate}`);
+  }
+
+  // Case-insensitive hostnames normalize via the built-in URL parser
+  const normalized = parseAndValidateSarvamUrl('https://API.SARVAM.AI/v2/chat/completions');
+  assert.equal(normalized.hostname, SARVAM_ALLOWED_HOSTNAME);
+  assert.equal(normalized.href, 'https://api.sarvam.ai/v2/chat/completions');
+});
+
+test('server outbound requests use only validated Sarvam endpoints and app avoids Gemini Developer API', () => {
+  const disallowedHostnames = new Set([
+    'generativelanguage.googleapis.com',
+    'aiplatform.googleapis.com',
+  ]);
+
+  const urlLiteralPattern = /https?:\/\/[^\s'"`<>),;]+/g;
   const filesToCheck: string[] = [path.resolve('server.ts'), path.resolve('package.json')];
   const srcFiles = fs.readdirSync(path.resolve('src'), { recursive: true }) as string[];
   for (const rel of srcFiles) {
@@ -194,14 +271,61 @@ test('app does not call Gemini Developer API or unrelated Google APIs with the F
       filesToCheck.push(full);
     }
   }
+
   for (const filePath of filesToCheck) {
     const content = fs.readFileSync(filePath, 'utf-8');
     assert.ok(!content.includes('GEMINI_API_KEY'), `Unexpected GEMINI_API_KEY reference in ${filePath}`);
     assert.ok(!content.includes('@google/genai'), `Unexpected @google/genai reference in ${filePath}`);
-    assert.ok(
-      !content.includes('generativelanguage.googleapis.com'),
-      `Unexpected Gemini Developer API endpoint in ${filePath}`
-    );
+
+    const matches = content.match(urlLiteralPattern) || [];
+    for (const raw of matches) {
+      let parsed: URL;
+      try {
+        parsed = new URL(raw);
+      } catch {
+        // Ignore template fragments such as http://localhost:${port}
+        continue;
+      }
+      assert.equal(
+        disallowedHostnames.has(parsed.hostname),
+        false,
+        `Disallowed external AI hostname "${parsed.hostname}" found in ${filePath}`
+      );
+      if (filePath === path.resolve('server.ts') && parsed.hostname !== 'localhost') {
+        assert.equal(
+          isTrustedSarvamUrl(parsed.href),
+          true,
+          `Unexpected outbound URL in server.ts: ${parsed.href}`
+        );
+      }
+    }
   }
+
+  const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf-8');
+  const directFetchCalls = serverSrc.match(/\bfetch\s*\(/g) || [];
+  assert.equal(
+    directFetchCalls.length,
+    1,
+    'server.ts should issue outbound HTTP requests exclusively through the fetchSarvam wrapper'
+  );
+  assert.ok(
+    serverSrc.includes('fetch(endpointUrl,'),
+    'The single fetch call in server.ts must use the validated endpointUrl from getValidatedSarvamEndpoint'
+  );
+
+  const keyHeaderMatches = serverSrc.match(/api-subscription-key/g) || [];
+  assert.equal(
+    keyHeaderMatches.length,
+    1,
+    'server.ts must attach the Sarvam API subscription key only inside fetchSarvam'
+  );
+
+  const fetchSarvamCalls = [...serverSrc.matchAll(/\bfetchSarvam\(\s*'([^']+)'/g)].map((m) => m[1]);
+  assert.deepEqual(
+    fetchSarvamCalls.sort(),
+    ['chatCompletions', 'speechToText', 'textToSpeech'],
+    'fetchSarvam must only be invoked with the fixed official endpoint keys'
+  );
 });
+
 
