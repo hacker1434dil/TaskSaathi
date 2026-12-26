@@ -1,46 +1,54 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowRight,
-  CalendarPlus,
+  CalendarClock,
   CheckCircle2,
   Circle,
-  HeartHandshake,
+  FileUp,
+  Inbox,
   Loader2,
   Plus,
+  RefreshCw,
   Send,
+  Sparkles,
 } from 'lucide-react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import { CircularProgress } from '../components/CircularProgress';
 import { VoiceRecorderButton } from '../components/VoiceRecorderButton';
 import type {
+  CaptureItem,
+  DailyPlanItem,
   FocusSessionItem,
+  MissionBriefingResponse,
   NavTab,
   SupportedLanguageCode,
   TaskItem,
+  TaskMissionMeta,
 } from '../types';
 import {
   formatCurrentDateLabel,
   formatDueLabel,
   formatGreeting,
-  getLast7DayKeys,
-  getMotivationalMessage,
+  formatTimeLabel,
   isTaskOverdue,
   todayDateKey,
 } from '../lib/dates';
-import { askTaskSaathiAssistant } from '../lib/api';
+import {
+  CAPTURE_SOURCE_LABELS,
+  MISSION_STAGE_META,
+  rankTopMissions,
+  resolveTaskStage,
+} from '../lib/missions';
+import { askTaskSaathiAssistant, generateMissionBriefing } from '../lib/api';
 
 interface DashboardViewProps {
-  userName?: string | null;
+  userName: string;
   tasks: TaskItem[];
   focusSessions: FocusSessionItem[];
+  dailyPlans: DailyPlanItem[];
+  captures: CaptureItem[];
+  missionMetaMap: Record<string, TaskMissionMeta>;
+  cachedBriefing: MissionBriefingResponse | null;
+  onUpdateBriefing: (briefing: MissionBriefingResponse) => void;
   hasMoreRecords?: boolean;
   totalTaskCount?: number | null;
   onLoadMoreRecords?: () => void;
@@ -51,7 +59,8 @@ interface DashboardViewProps {
   onToggleTaskStatus: (task: TaskItem) => Promise<void>;
   onNavigate: (tab: NavTab) => void;
   onOpenCoach: () => void;
-  onVoiceCapture: (audioBlob: Blob, durationSeconds?: number) => void;
+  onIntelligentReplan: () => void;
+  onVoiceCapture: (blob: Blob, durationSeconds?: number) => void;
   onError: (msg: string) => void;
 }
 
@@ -59,6 +68,11 @@ export function DashboardView({
   userName,
   tasks,
   focusSessions,
+  dailyPlans,
+  captures,
+  missionMetaMap,
+  cachedBriefing,
+  onUpdateBriefing,
   hasMoreRecords = false,
   totalTaskCount = null,
   onLoadMoreRecords,
@@ -69,305 +83,584 @@ export function DashboardView({
   onToggleTaskStatus,
   onNavigate,
   onOpenCoach,
+  onIntelligentReplan,
   onVoiceCapture,
   onError,
 }: DashboardViewProps) {
   const [quickTitle, setQuickTitle] = useState('');
   const [addingQuick, setAddingQuick] = useState(false);
 
-  const [aiQuestion, setAiQuestion] = useState('');
-  const [aiReply, setAiReply] = useState('');
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiError, setAiError] = useState('');
+  const [briefingLoading, setBriefingLoading] = useState(false);
+  const [briefingError, setBriefingError] = useState('');
+
+  const [question, setQuestion] = useState('');
+  const [assistantReply, setAssistantReply] = useState('');
+  const [assistantLoading, setAssistantLoading] = useState(false);
+  const [assistantError, setAssistantError] = useState('');
 
   const today = todayDateKey();
 
   const stats = useMemo(() => {
-    const total = tasks.length;
-    const completed = tasks.filter((t) => t.status === 'completed').length;
-    const pending = total - completed;
-    const overdue = tasks.filter((t) => isTaskOverdue(t)).length;
-
-    const todayTasks = tasks.filter(
-      (t) => t.dueDate === today || (t.status === 'completed' && t.completedDateKey === today)
+    const dueToday = tasks.filter((t) => t.dueDate === today);
+    const completedToday = tasks.filter(
+      (t) => t.status === 'completed' && t.completedDateKey === today
     );
-    const todayCompleted = todayTasks.filter((t) => t.status === 'completed').length;
-    const todayPercent = todayTasks.length > 0 ? Math.round((todayCompleted / todayTasks.length) * 100) : 0;
+    const pendingAll = tasks.filter((t) => t.status === 'pending');
+    const overdue = tasks.filter((t) => isTaskOverdue(t));
+    const focusMinutesToday = focusSessions
+      .filter((s) => s.mode === 'focus' && s.dateKey === today)
+      .reduce((sum, s) => sum + s.completedMinutes, 0);
+
+    const todayGoalCount = dueToday.length + completedToday.filter((t) => t.dueDate !== today).length;
+    const completedForGoal = dueToday.filter((t) => t.status === 'completed').length + completedToday.filter((t) => t.dueDate !== today).length;
+    const percentComplete =
+      todayGoalCount > 0 ? Math.min(100, Math.round((completedForGoal / todayGoalCount) * 100)) : 0;
+
+    const upcomingDeadlines = pendingAll
+      .filter((t) => Boolean(t.dueDate))
+      .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || (a.dueTime || '23:59').localeCompare(b.dueTime || '23:59'))
+      .slice(0, 5);
+
+    const unprocessedCaptures = captures.filter((c) => c.status === 'unprocessed');
 
     return {
-      total: typeof totalTaskCount === 'number' && hasMoreRecords ? totalTaskCount : total,
-      completed,
-      pending,
-      overdue,
-      todayTotal: todayTasks.length,
-      todayCompleted,
-      todayPercent,
+      dueTodayCount: dueToday.filter((t) => t.status === 'pending').length,
+      completedTodayCount: completedToday.length,
+      pendingCount: pendingAll.length,
+      overdueCount: overdue.length,
+      focusMinutesToday,
+      percentComplete,
+      upcomingDeadlines,
+      unprocessedCaptures,
     };
-  }, [tasks, today, totalTaskCount, hasMoreRecords]);
+  }, [tasks, focusSessions, captures, today]);
 
-  const priorityToday = useMemo(() => {
-    const rank = { high: 0, medium: 1, low: 2 };
+  const activePlan = useMemo(() => {
+    const todayPlan = dailyPlans.find((p) => p.targetDate === today && p.accepted);
+    if (todayPlan) return todayPlan;
+    const anyToday = dailyPlans.find((p) => p.targetDate === today);
+    if (anyToday) return anyToday;
+    return dailyPlans[0] || null;
+  }, [dailyPlans, today]);
+
+  const topThreeMissions = useMemo(() => {
+    if (cachedBriefing?.topThree?.length) {
+      const resolved = cachedBriefing.topThree
+        .map((item) => {
+          const found = tasks.find((t) => t.id === item.taskId && t.status === 'pending');
+          if (!found) return null;
+          return {
+            task: found,
+            stage: resolveTaskStage(found, missionMetaMap[found.id]),
+            reason: item.reason,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+      if (resolved.length > 0) return resolved;
+    }
+    return rankTopMissions(tasks, missionMetaMap, activePlan, 3, today);
+  }, [cachedBriefing, tasks, missionMetaMap, activePlan, today]);
+
+  const timelineItems = useMemo(() => {
+    if (activePlan && activePlan.slots.length > 0) {
+      return activePlan.slots.slice(0, 6).map((slot) => ({
+        id: slot.id,
+        time: `${slot.scheduledStart}–${slot.scheduledEnd}`,
+        title: slot.title,
+        meta: slot.type === 'break' ? 'Recharge break' : `${slot.estimatedMinutes} min focus`,
+        isBreak: slot.type === 'break',
+      }));
+    }
     return tasks
-      .filter((t) => t.status === 'pending' && (t.dueDate === today || t.priority === 'high'))
-      .sort((a, b) => rank[a.priority] - rank[b.priority])
-      .slice(0, 5);
-  }, [tasks, today]);
-
-  const upcomingDeadlines = useMemo(() => {
-    return tasks
-      .filter((t) => t.status === 'pending' && t.dueDate && t.dueDate > today)
-      .sort((a, b) => `${a.dueDate} ${a.dueTime}`.localeCompare(`${b.dueDate} ${b.dueTime}`))
-      .slice(0, 4);
-  }, [tasks, today]);
-
-  const weeklyData = useMemo(() => {
-    const days = getLast7DayKeys();
-    return days.map((d) => ({
-      day: d.shortLabel,
-      completed: tasks.filter((t) => t.status === 'completed' && t.completedDateKey === d.key).length,
-      focus: focusSessions
-        .filter((s) => s.mode === 'focus' && s.dateKey === d.key)
-        .reduce((sum, s) => sum + s.completedMinutes, 0),
-    }));
-  }, [tasks, focusSessions]);
+      .filter((t) => t.status === 'pending' && t.dueDate === today)
+      .sort((a, b) => (a.dueTime || '23:59').localeCompare(b.dueTime || '23:59'))
+      .slice(0, 5)
+      .map((t) => ({
+        id: t.id,
+        time: t.dueTime ? formatTimeLabel(t.dueTime) : 'Flexible',
+        title: t.title,
+        meta: `${t.estimatedMinutes || 30} min · ${t.category}`,
+        isBreak: false,
+      }));
+  }, [activePlan, tasks, today]);
 
   const handleQuickAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = quickTitle.trim();
-    if (!trimmed) return;
+    if (!quickTitle.trim()) return;
     setAddingQuick(true);
     try {
-      await onQuickAddTask(trimmed);
+      await onQuickAddTask(quickTitle.trim());
       setQuickTitle('');
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Could not add task right now.');
+      onError(err instanceof Error ? err.message : 'Unable to add task.');
     } finally {
       setAddingQuick(false);
     }
   };
 
-  const handleAskAI = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = aiQuestion.trim();
-    if (!q) return;
-    setAiLoading(true);
-    setAiError('');
+  const handleGenerateBriefing = async () => {
+    if (isDemoMode) {
+      onError('Sign in with Google to generate a live Sarvam AI mission briefing.');
+      return;
+    }
+    if (!sarvamConfigured) {
+      setBriefingError('Add SARVAM_API_KEY on the server to enable AI briefings.');
+      return;
+    }
+    setBriefingLoading(true);
+    setBriefingError('');
     try {
-      const pendingLines = tasks
-        .filter((t) => t.status === 'pending')
-        .slice(0, 12)
-        .map((t) => `- ${t.title} (${t.priority}, ${t.category}, due ${t.dueDate || 'none'} ${t.dueTime || ''})`);
-      const contextSummary = [
-        `Today: ${today}`,
-        `Total tasks: ${stats.total}, Completed: ${stats.completed}, Pending: ${stats.pending}, Overdue: ${stats.overdue}`,
-        `Today progress: ${stats.todayCompleted}/${stats.todayTotal} (${stats.todayPercent}%)`,
-        pendingLines.length ? `Pending tasks:\n${pendingLines.join('\n')}` : 'No pending tasks.',
-      ].join('\n');
-
-      const res = await askTaskSaathiAssistant({ question: q, contextSummary, language });
-      setAiReply(res.reply);
-      setAiQuestion('');
+      const payload = {
+        todayDate: today,
+        language,
+        unprocessedCapturesCount: stats.unprocessedCaptures.length,
+        focusMinutesToday: stats.focusMinutesToday,
+        planSummary: activePlan?.summary?.slice(0, 400) || '',
+        tasks: tasks.slice(0, 40).map((t) => ({
+          id: t.id,
+          title: t.title,
+          priority: t.priority,
+          status: t.status,
+          stage: resolveTaskStage(t, missionMetaMap[t.id]),
+          dueDate: t.dueDate,
+          dueTime: t.dueTime,
+          estimatedMinutes: t.estimatedMinutes,
+        })),
+      };
+      const res = await generateMissionBriefing(payload);
+      onUpdateBriefing(res);
     } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'Unable to reach TaskSaathi AI.');
+      setBriefingError(err instanceof Error ? err.message : 'Could not generate briefing right now.');
     } finally {
-      setAiLoading(false);
+      setBriefingLoading(false);
     }
   };
 
-  const motivational = getMotivationalMessage(stats.todayPercent, stats.todayTotal);
+  const handleAskAssistant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!question.trim()) return;
+    if (isDemoMode) {
+      setAssistantError('Sign in with Google to chat with TaskSaathi AI.');
+      return;
+    }
+    setAssistantLoading(true);
+    setAssistantError('');
+    try {
+      const topTitles = topThreeMissions
+        .map((m) => `${m.task.title} (${m.task.priority}, due ${m.task.dueDate || 'none'})`)
+        .join('; ');
+      const contextSummary = [
+        `Today: ${today}`,
+        `Due today remaining: ${stats.dueTodayCount}`,
+        `Completed today: ${stats.completedTodayCount}`,
+        `Overdue: ${stats.overdueCount}`,
+        `Unprocessed captures: ${stats.unprocessedCaptures.length}`,
+        `Focus minutes today: ${stats.focusMinutesToday}`,
+        topTitles ? `Top priorities: ${topTitles}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const res = await askTaskSaathiAssistant({
+        question: question.trim(),
+        contextSummary,
+        language,
+      });
+      setAssistantReply(res.reply);
+      setQuestion('');
+    } catch (err) {
+      setAssistantError(err instanceof Error ? err.message : 'Unable to reach TaskSaathi AI.');
+    } finally {
+      setAssistantLoading(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
-      {/* Greeting & Primary Action Row */}
+      {/* Command Header */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
-            {formatCurrentDateLabel()}
-            {isDemoMode ? ' · Sample Demo Preview' : ''}
+          <p className="text-xs font-medium text-violet-700 dark:text-violet-400">
+            Mission Control &middot; {formatCurrentDateLabel()}
           </p>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white mt-0.5">
             {formatGreeting(userName)}
           </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-2xl">
-            {motivational}
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+            From voice, documents and ideas to a completed daily plan.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenCoach}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-medium transition-colors whitespace-nowrap"
-          >
-            <HeartHandshake className="w-4 h-4 text-violet-700 dark:text-violet-400" />
-            I&apos;m Procrastinating
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('planner')}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-violet-700 hover:bg-violet-800 text-white text-sm font-semibold transition-colors whitespace-nowrap"
-          >
-            <CalendarPlus className="w-4 h-4" />
-            Plan My Day
-          </button>
+        {/* Fast Action Strip */}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <VoiceRecorderButton
             compact
             onRecordingComplete={onVoiceCapture}
             onError={onError}
-            disabled={isDemoMode}
           />
+          <button
+            type="button"
+            onClick={() => onNavigate('capture')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+          >
+            <FileUp className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+            Import doc
+          </button>
+          <button
+            type="button"
+            onClick={onIntelligentReplan}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-violet-700 hover:bg-violet-800 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Replan day
+          </button>
         </div>
       </div>
 
-      {/* KPI Strip + Circular Progress */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 flex items-center gap-5">
-          <CircularProgress value={stats.todayPercent} size={108} strokeWidth={10} indicatorColor="#6d28d9">
-            <span className="font-mono text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
-              {stats.todayPercent}%
+      {/* Mission Overview Hero Row (Single dark navy focal card + clean progress) */}
+      <section className="rounded-2xl bg-[#0B1224] text-white p-6 sm:p-7 flex flex-col lg:flex-row lg:items-center justify-between gap-6 border border-slate-800/80">
+        <div className="space-y-3 max-w-2xl">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-violet-300">
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>
+              {cachedBriefing ? 'AI Mission Briefing' : 'Daily Mission Overview'}
             </span>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">Today</span>
-          </CircularProgress>
-          <div className="min-w-0">
-            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-              Daily progress
-            </h2>
-            <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 tabular-nums">
-              {stats.todayCompleted} of {stats.todayTotal} scheduled tasks done today
+            <span className="text-slate-500">&middot;</span>
+            <span className="text-slate-300 tabular-nums">
+              {stats.dueTodayCount} active today &middot; {stats.overdueCount} overdue &middot;{' '}
+              {stats.unprocessedCaptures.length} in inbox
+            </span>
+          </div>
+
+          <h2 className="font-display text-xl sm:text-2xl font-semibold leading-snug text-white">
+            {cachedBriefing
+              ? cachedBriefing.headline
+              : stats.dueTodayCount > 0
+                ? `${stats.dueTodayCount} mission${stats.dueTodayCount === 1 ? '' : 's'} queued for today.`
+                : 'Your slate is clear — capture or plan your next mission.'}
+          </h2>
+
+          <p className="text-sm text-slate-300 leading-relaxed">
+            {cachedBriefing
+              ? cachedBriefing.briefing
+              : stats.unprocessedCaptures.length > 0
+                ? `You have ${stats.unprocessedCaptures.length} unprocessed capture${stats.unprocessedCaptures.length === 1 ? '' : 's'} waiting in Capture Inbox and ${stats.focusMinutesToday} minutes of focus logged today.`
+                : `You have logged ${stats.focusMinutesToday} minutes of deep focus today and completed ${stats.completedTodayCount} mission${stats.completedTodayCount === 1 ? '' : 's'}.`}
+          </p>
+
+          {cachedBriefing?.focusTip && (
+            <p className="text-xs text-blue-300">
+              Start here: {cachedBriefing.focusTip}
             </p>
+          )}
+
+          {briefingError && (
+            <p className="text-xs text-amber-300" role="alert">
+              {briefingError}
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => void handleGenerateBriefing()}
+              disabled={briefingLoading || isDemoMode || !sarvamConfigured}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              {briefingLoading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              {cachedBriefing ? 'Refresh AI Briefing' : 'Generate AI Briefing'}
+            </button>
             <button
               type="button"
               onClick={() => onNavigate('focus')}
-              className="mt-3 inline-flex items-center gap-1.5 text-xs font-semibold text-violet-700 dark:text-violet-400 hover:underline whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-700 hover:bg-slate-800 text-slate-200 text-xs font-medium whitespace-nowrap"
             >
-              Start focus session
+              Open Focus &amp; Recap
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
+            {!sarvamConfigured && !isDemoMode && (
+              <span className="text-[11px] text-slate-400">
+                Requires SARVAM_API_KEY on server
+              </span>
+            )}
           </div>
         </div>
 
-        <div className="lg:col-span-8 grid grid-cols-2 sm:grid-cols-4 gap-4">
-          {[
-            { label: 'Total tasks', value: stats.total, tone: 'text-slate-900 dark:text-white' },
-            { label: hasMoreRecords ? 'Completed (loaded)' : 'Completed', value: stats.completed, tone: 'text-emerald-700 dark:text-emerald-400' },
-            { label: hasMoreRecords ? 'Pending (loaded)' : 'Pending', value: stats.pending, tone: 'text-blue-700 dark:text-blue-400' },
-            { label: hasMoreRecords ? 'Overdue (loaded)' : 'Overdue', value: stats.overdue, tone: stats.overdue > 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-900 dark:text-white' },
-          ].map((metric) => (
-            <div
-              key={metric.label}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col justify-between"
-            >
-              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                {metric.label}
+        <div className="flex items-center gap-6 shrink-0">
+          <CircularProgress
+            value={stats.percentComplete}
+            size={112}
+            strokeWidth={9}
+            trackClass="stroke-slate-800"
+            indicatorColor="#8B5CF6"
+          >
+            <span className="font-mono text-2xl font-bold text-white tabular-nums">
+              {stats.percentComplete}%
+            </span>
+            <span className="text-[10px] text-slate-400">today</span>
+          </CircularProgress>
+          <div className="space-y-2 text-xs text-slate-300 tabular-nums">
+            <div>
+              <span className="font-mono text-base font-bold text-white block">
+                {stats.completedTodayCount}
               </span>
-              <span className={`font-mono text-3xl font-bold tabular-nums mt-3 ${metric.tone}`}>
-                {metric.value}
-              </span>
+              done today
             </div>
-          ))}
+            <div>
+              <span className="font-mono text-base font-bold text-blue-300 block">
+                {stats.focusMinutesToday}m
+              </span>
+              focus logged
+            </div>
+          </div>
         </div>
-      </div>
+      </section>
 
-      {/* Quick Add Task Bar */}
-      <form
-        onSubmit={handleQuickAdd}
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 flex flex-col sm:flex-row gap-3"
-      >
-        <input
-          type="text"
-          value={quickTitle}
-          onChange={(e) => setQuickTitle(e.target.value)}
-          maxLength={160}
-          placeholder="Quick add a task for today (e.g., Review calculus chapter 3)..."
-          aria-label="Quick add task"
-          className="flex-1 px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-transparent focus:border-violet-600 text-sm text-slate-900 dark:text-slate-100 outline-none"
-        />
-        <button
-          type="submit"
-          disabled={addingQuick || !quickTitle.trim()}
-          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors whitespace-nowrap disabled:opacity-50"
-        >
-          <Plus className="w-4 h-4" />
-          {addingQuick ? 'Adding...' : 'Quick Add Task'}
-        </button>
-      </form>
-
-      {/* Main Content Grid */}
+      {/* Main 2-Column Workspace */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Left: Priority Tasks + Weekly Activity */}
+        {/* Left Column: Top 3 Priorities + Dynamic Timeline */}
         <div className="xl:col-span-7 space-y-6">
+          {/* Top 3 Recommended Priorities */}
           <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
             <div className="flex items-center justify-between gap-4 mb-4">
-              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                Today&apos;s priority tasks
-              </h2>
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                  Top three recommended priorities
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {cachedBriefing?.topThree?.length
+                    ? 'Selected by Sarvam AI from your active missions.'
+                    : 'Ordered by real deadline urgency, priority, and active progress.'}
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => onNavigate('tasks')}
-                className="text-xs font-semibold text-violet-700 dark:text-violet-400 hover:underline whitespace-nowrap"
+                className="inline-flex items-center gap-1 text-xs font-medium text-violet-700 dark:text-violet-400 hover:underline whitespace-nowrap shrink-0"
               >
-                View all tasks
+                Mission Board
+                <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            {priorityToday.length === 0 ? (
-              <div className="py-8 text-center">
-                <p className="text-sm text-slate-500 dark:text-slate-400 mb-3">
-                  No urgent pending tasks lined up for today.
+            {topThreeMissions.length === 0 ? (
+              <p className="text-sm text-slate-500 dark:text-slate-400 py-6 text-center">
+                No pending missions yet. Add one below or import from Capture Inbox.
+              </p>
+            ) : (
+              <ol className="divide-y divide-slate-100 dark:divide-slate-800">
+                {topThreeMissions.map(({ task, stage, reason }, idx) => (
+                  <li key={task.id} className="py-3.5 first:pt-1 last:pb-1 flex items-start gap-3">
+                    <span className="font-mono text-xs font-bold text-violet-700 dark:text-violet-400 pt-1 w-5 shrink-0 tabular-nums">
+                      0{idx + 1}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void onToggleTaskStatus(task)}
+                      aria-label={`Mark "${task.title}" complete`}
+                      className="mt-0.5 text-slate-400 hover:text-violet-700 dark:hover:text-violet-400 shrink-0"
+                    >
+                      {task.status === 'completed' ? (
+                        <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                      ) : (
+                        <Circle className="w-5 h-5" />
+                      )}
+                    </button>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                        {task.title}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                        {MISSION_STAGE_META[stage].shortLabel}
+                        {' · '}
+                        {formatDueLabel(task.dueDate, task.dueTime)}
+                        {task.estimatedMinutes > 0 ? ` · ${task.estimatedMinutes}m` : ''}
+                      </p>
+                      <p className="text-xs text-violet-700 dark:text-violet-300 mt-1">
+                        {reason}
+                      </p>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            )}
+
+            {/* Quick inline capture */}
+            <form onSubmit={handleQuickAdd} className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 flex gap-2">
+              <input
+                type="text"
+                value={quickTitle}
+                onChange={(e) => setQuickTitle(e.target.value)}
+                maxLength={160}
+                placeholder="Quick add a mission for today..."
+                className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-violet-600"
+              />
+              <button
+                type="submit"
+                disabled={addingQuick || !quickTitle.trim()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 dark:bg-violet-700 hover:bg-slate-800 dark:hover:bg-violet-600 text-white text-xs font-semibold whitespace-nowrap disabled:opacity-50"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add
+              </button>
+            </form>
+          </section>
+
+          {/* Dynamic Daily Mission Timeline */}
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
+            <div className="flex items-center justify-between gap-4 mb-4">
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                  Daily mission timeline
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {activePlan
+                    ? activePlan.planTitle
+                    : 'Scheduled from your tasks due today — open Plan Studio to optimize blocks.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('planner')}
+                className="inline-flex items-center gap-1 text-xs font-medium text-violet-700 dark:text-violet-400 hover:underline whitespace-nowrap shrink-0"
+              >
+                Plan Studio
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {timelineItems.length === 0 ? (
+              <div className="py-6 text-center space-y-3">
+                <p className="text-sm text-slate-500 dark:text-slate-400">
+                  No timed blocks for today yet.
                 </p>
                 <button
                   type="button"
-                  onClick={() => onNavigate('tasks')}
-                  className="text-xs font-semibold text-violet-700 dark:text-violet-400 hover:underline"
+                  onClick={onIntelligentReplan}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                 >
-                  Open My Tasks to add one
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Build today&apos;s plan from active missions
                 </button>
               </div>
             ) : (
+              <div className="space-y-3">
+                {timelineItems.map((item) => (
+                  <div key={item.id} className="flex items-start gap-4">
+                    <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums w-28 shrink-0 pt-0.5">
+                      {item.time}
+                    </span>
+                    <div className="flex flex-col items-center shrink-0 pt-1.5">
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          item.isBreak ? 'bg-slate-300 dark:bg-slate-600' : 'bg-violet-600 dark:bg-violet-400'
+                        }`}
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1 pb-3 border-b border-slate-100 dark:border-slate-800 last:border-b-0">
+                      <p
+                        className={`text-sm ${
+                          item.isBreak
+                            ? 'text-slate-500 dark:text-slate-400 italic'
+                            : 'font-medium text-slate-900 dark:text-slate-100'
+                        }`}
+                      >
+                        {item.title}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                        {item.meta}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Right Column: Capture Inbox Preview + Upcoming Deadlines + Contextual Assistant */}
+        <div className="xl:col-span-5 space-y-6">
+          {/* Unprocessed Capture Inbox */}
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
+            <div className="flex items-center justify-between gap-3 mb-3">
+              <div className="flex items-center gap-2">
+                <Inbox className="w-4 h-4 text-violet-700 dark:text-violet-400" />
+                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                  Unprocessed captures
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('capture')}
+                className="text-xs font-medium text-violet-700 dark:text-violet-400 hover:underline whitespace-nowrap"
+              >
+                Open inbox
+              </button>
+            </div>
+
+            {stats.unprocessedCaptures.length === 0 ? (
+              <p className="text-sm text-slate-500 dark:text-slate-400 py-3">
+                All captured notes and voice memos have been reviewed.
+              </p>
+            ) : (
               <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-                {priorityToday.map((task) => {
+                {stats.unprocessedCaptures.slice(0, 3).map((cap) => (
+                  <li key={cap.id} className="py-2.5 first:pt-1 last:pb-1">
+                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                      {cap.title}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                      {CAPTURE_SOURCE_LABELS[cap.sourceType]} &middot; {cap.sourceLabel}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          {/* Upcoming Deadlines */}
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
+            <div className="flex items-center justify-between gap-3 mb-3">
+              <div className="flex items-center gap-2">
+                <CalendarClock className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                  Upcoming deadlines
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('tasks')}
+                className="text-xs font-medium text-violet-700 dark:text-violet-400 hover:underline whitespace-nowrap"
+              >
+                All missions
+              </button>
+            </div>
+
+            {stats.upcomingDeadlines.length === 0 ? (
+              <p className="text-sm text-slate-500 dark:text-slate-400 py-3">
+                No upcoming deadlines scheduled.
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                {stats.upcomingDeadlines.map((task) => {
                   const overdue = isTaskOverdue(task);
                   return (
-                    <li key={task.id} className="py-3 flex items-start gap-3">
-                      <button
-                        type="button"
-                        onClick={() => onToggleTaskStatus(task)}
-                        aria-label={`Mark ${task.title} complete`}
-                        className="mt-0.5 text-slate-400 hover:text-violet-700 dark:hover:text-violet-400 shrink-0"
+                    <li key={task.id} className="py-2.5 first:pt-1 last:pb-1 flex items-center justify-between gap-3">
+                      <span className="text-sm text-slate-800 dark:text-slate-200 truncate">
+                        {task.title}
+                      </span>
+                      <span
+                        className={`font-mono text-xs tabular-nums whitespace-nowrap shrink-0 ${
+                          overdue
+                            ? 'text-red-600 dark:text-red-400 font-semibold'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
                       >
-                        {task.status === 'completed' ? (
-                          <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-                        ) : (
-                          <Circle className="w-5 h-5" />
-                        )}
-                      </button>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-                          {task.title}
-                        </p>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-slate-400">
-                          <span
-                            className={
-                              task.priority === 'high'
-                                ? 'text-red-600 dark:text-red-400 font-medium'
-                                : task.priority === 'medium'
-                                  ? 'text-amber-700 dark:text-amber-400 font-medium'
-                                  : 'text-slate-600 dark:text-slate-400'
-                            }
-                          >
-                            {task.priority.charAt(0).toUpperCase() + task.priority.slice(1)} priority
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span>{task.category}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className={overdue ? 'text-red-600 dark:text-red-400 font-medium' : ''}>
-                            {overdue ? 'Overdue: ' : ''}
-                            {formatDueLabel(task.dueDate, task.dueTime)}
-                          </span>
-                        </div>
-                      </div>
-                      <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-                        {task.estimatedMinutes}m
+                        {formatDueLabel(task.dueDate, task.dueTime)}
                       </span>
                     </li>
                   );
@@ -376,125 +669,53 @@ export function DashboardView({
             )}
           </section>
 
-          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
-            <div className="flex items-center justify-between gap-4 mb-4">
-              <div>
-                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                  Weekly activity
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Tasks completed over the last 7 days
-                </p>
-              </div>
+          {/* Contextual AI Assistant */}
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                Contextual Saathi assistant
+              </h2>
               <button
                 type="button"
-                onClick={() => onNavigate('insights')}
-                className="text-xs font-semibold text-violet-700 dark:text-violet-400 hover:underline whitespace-nowrap"
+                onClick={onOpenCoach}
+                className="text-xs font-medium text-violet-700 dark:text-violet-400 hover:underline whitespace-nowrap"
               >
-                Full insights
+                Stuck? Coach
               </button>
             </div>
-            <div className="h-52 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={weeklyData} margin={{ top: 8, right: 8, left: -24, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" vertical={false} />
-                  <XAxis dataKey="day" tick={{ fontSize: 12, fill: '#64748b' }} axisLine={false} tickLine={false} />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: '#64748b' }} axisLine={false} tickLine={false} />
-                  <Tooltip
-                    contentStyle={{
-                      borderRadius: '12px',
-                      border: '1px solid #cbd5e1',
-                      fontSize: '12px',
-                    }}
-                  />
-                  <Bar dataKey="completed" name="Tasks completed" fill="#6d28d9" radius={[6, 6, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </section>
-        </div>
 
-        {/* Right: Ask TaskSaathi AI + Upcoming Deadlines */}
-        <div className="xl:col-span-5 space-y-6">
-          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
-            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-              Ask TaskSaathi AI
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 mb-4">
-              Ask how to prioritize today, estimate time, or tackle what feels heavy.
-            </p>
-
-            {!sarvamConfigured && (
-              <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
-                AI replies require <code className="font-mono">SARVAM_API_KEY</code> in Settings &rarr; Secrets.
-                Task management and timers work normally without it.
-              </div>
-            )}
-
-            {isDemoMode && (
-              <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs text-slate-700 dark:text-slate-300">
-                Sign in with Google to ask live questions to TaskSaathi AI.
-              </div>
-            )}
-
-            <form onSubmit={handleAskAI} className="space-y-3">
-              <textarea
-                rows={2}
-                value={aiQuestion}
-                onChange={(e) => setAiQuestion(e.target.value)}
-                maxLength={800}
-                placeholder="e.g., Which task should I finish first this afternoon?"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-violet-600 resize-none"
+            <form onSubmit={handleAskAssistant} className="flex gap-2">
+              <input
+                type="text"
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                maxLength={500}
+                placeholder="Ask what to tackle next..."
+                className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-violet-600"
               />
               <button
                 type="submit"
-                disabled={aiLoading || !aiQuestion.trim() || isDemoMode}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-violet-700 hover:bg-violet-800 text-white text-sm font-medium transition-colors whitespace-nowrap disabled:opacity-50"
+                disabled={assistantLoading || !question.trim()}
+                aria-label="Send question"
+                className="px-3.5 py-2 rounded-xl bg-violet-700 hover:bg-violet-800 text-white disabled:opacity-50"
               >
-                {aiLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                {aiLoading ? 'Thinking...' : 'Ask TaskSaathi'}
+                {assistantLoading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Send className="w-4 h-4" />
+                )}
               </button>
             </form>
 
-            {aiError && (
-              <p className="mt-3 text-xs text-red-600 dark:text-red-400" role="alert">
-                {aiError}
+            {assistantError && (
+              <p className="text-xs text-red-600 dark:text-red-400" role="alert">
+                {assistantError}
               </p>
             )}
-
-            {aiReply && (
-              <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
-                {aiReply}
-              </div>
-            )}
-          </section>
-
-          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
-            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100 mb-4">
-              Upcoming deadlines
-            </h2>
-            {upcomingDeadlines.length === 0 ? (
-              <p className="text-sm text-slate-500 dark:text-slate-400 py-4">
-                No upcoming deadlines scheduled past today.
+            {assistantReply && (
+              <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed pt-2 border-t border-slate-100 dark:border-slate-800">
+                {assistantReply}
               </p>
-            ) : (
-              <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-                {upcomingDeadlines.map((task) => (
-                  <li key={task.id} className="py-3 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-                        {task.title}
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        {task.category} · {task.priority.charAt(0).toUpperCase() + task.priority.slice(1)} priority
-                      </p>
-                    </div>
-                    <span className="font-mono text-xs text-slate-600 dark:text-slate-300 tabular-nums shrink-0">
-                      {formatDueLabel(task.dueDate, task.dueTime)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
             )}
           </section>
         </div>
@@ -503,13 +724,13 @@ export function DashboardView({
       {hasMoreRecords && onLoadMoreRecords && (
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs text-amber-900 dark:text-amber-200">
           <span>
-            Showing the latest {tasks.length}
-            {typeof totalTaskCount === 'number' ? ` of ${totalTaskCount}` : ''} tasks. Load older records for full totals.
+            Showing metrics from {tasks.length}
+            {typeof totalTaskCount === 'number' ? `/${totalTaskCount}` : ''} loaded tasks.
           </span>
           <button
             type="button"
             onClick={onLoadMoreRecords}
-            className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 font-medium hover:bg-amber-100/60 dark:hover:bg-amber-900/40 whitespace-nowrap"
+            className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 font-medium whitespace-nowrap"
           >
             Load older records
           </button>

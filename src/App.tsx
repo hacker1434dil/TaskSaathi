@@ -21,6 +21,7 @@ import {
   CalendarRange,
   CheckSquare,
   HeartHandshake,
+  Inbox,
   LayoutDashboard,
   Menu,
   Mic,
@@ -58,17 +59,29 @@ import {
   getDisplayableReminderTasks,
   resolveReminderStatusOnSave,
 } from './lib/reminders';
+import {
+  buildDemoCaptureItems,
+  loadCaptureInbox,
+  loadMissionMetaMap,
+  saveCaptureInbox,
+  saveMissionMetaMap,
+} from './lib/missions';
 import type {
+  CaptureItem,
   DailyPlanItem,
+  ExtractedMissionCandidate,
   FirestoreConnectionStatus,
   FocusModeType,
   FocusSessionItem,
   HealthStatus,
+  MissionBriefingResponse,
+  MissionStage,
   NavTab,
   PlanSlot,
   ReminderItem,
   TaskCategory,
   TaskItem,
+  TaskMissionMeta,
   TaskPriority,
   UserPreferences,
 } from './types';
@@ -79,6 +92,7 @@ import { AuthView } from './components/AuthView';
 import { TaskModal, type TaskFormPayload } from './components/TaskModal';
 import { CoachModal } from './components/CoachModal';
 import { DashboardView } from './views/DashboardView';
+import { CaptureInboxView } from './views/CaptureInboxView';
 import { TasksView } from './views/TasksView';
 import { PlannerView } from './views/PlannerView';
 import { FocusView } from './views/FocusView';
@@ -102,11 +116,12 @@ const DEFAULT_PREFERENCES = (ownerId: string): UserPreferences => ({
 });
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard }> = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'tasks', label: 'My Tasks', icon: CheckSquare },
-  { id: 'planner', label: 'AI Planner', icon: CalendarRange },
-  { id: 'focus', label: 'Focus Mode', icon: Timer },
-  { id: 'voice', label: 'Voice Assistant', icon: Mic },
+  { id: 'dashboard', label: 'Mission Control', icon: LayoutDashboard },
+  { id: 'capture', label: 'Capture Inbox', icon: Inbox },
+  { id: 'tasks', label: 'Mission Board', icon: CheckSquare },
+  { id: 'planner', label: 'Plan Studio', icon: CalendarRange },
+  { id: 'voice', label: 'Talk to Saathi', icon: Mic },
+  { id: 'focus', label: 'Focus & Recap', icon: Timer },
   { id: 'insights', label: 'Insights', icon: BarChart3 },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -163,6 +178,10 @@ function TaskSaathiApp() {
   const [focusPreset, setFocusPreset] = useState<{ minutes: number; title: string } | null>(null);
   const [pendingAudioBlob, setPendingAudioBlob] = useState<Blob | null>(null);
   const [pendingAudioDuration, setPendingAudioDuration] = useState<number | null>(null);
+  const [missionMetaMap, setMissionMetaMap] = useState<Record<string, TaskMissionMeta>>({});
+  const [captures, setCaptures] = useState<CaptureItem[]>([]);
+  const [cachedBriefing, setCachedBriefing] = useState<MissionBriefingResponse | null>(null);
+  const [plannerPrefillNonce, setPlannerPrefillNonce] = useState(0);
 
   const deliveredIdsRef = useRef<Set<string>>(new Set());
   const isDemoModeRef = useRef(false);
@@ -173,6 +192,10 @@ function TaskSaathiApp() {
     setDailyPlans([]);
     setFocusSessions([]);
     setReminders([]);
+    setMissionMetaMap({});
+    setCaptures([]);
+    setCachedBriefing(null);
+    setPlannerPrefillNonce(0);
     setPreferences(DEFAULT_PREFERENCES('guest'));
     setHasMoreTasks(false);
     setHasMorePlans(false);
@@ -192,6 +215,13 @@ function TaskSaathiApp() {
     setPendingAudioDuration(null);
     deliveredIdsRef.current.clear();
   }, []);
+
+  // Load UID-scoped Mission Board metadata & Capture Inbox from localStorage when user changes.
+  useEffect(() => {
+    if (!user || isDemoMode) return;
+    setMissionMetaMap(loadMissionMetaMap(user.uid));
+    setCaptures(loadCaptureInbox(user.uid));
+  }, [user, isDemoMode]);
 
   useEffect(() => {
     isDemoModeRef.current = isDemoMode;
@@ -579,6 +609,31 @@ function TaskSaathiApp() {
       },
     ]);
     setReminders([]);
+    setCaptures(buildDemoCaptureItems());
+    setMissionMetaMap({
+      'demo-task-1': {
+        stage: 'in_progress',
+        aiReason: 'Due today at 5:00 PM · High priority assignment with 1/3 steps complete',
+        sourceLabel: 'Sample CS301 assignment',
+        sourceType: 'assignment',
+        updatedAt: new Date().toISOString(),
+      },
+      'demo-task-2': {
+        stage: 'planned',
+        aiReason: 'Due tomorrow · High priority presentation scheduled in sample plan',
+        sourceLabel: 'Sample project doc',
+        sourceType: 'project',
+        updatedAt: new Date().toISOString(),
+      },
+      'demo-task-3': {
+        stage: 'reviewed',
+        aiReason: 'Due today at 3:30 PM · 60-minute revision block',
+        sourceLabel: 'Sample lecture notes',
+        sourceType: 'notes',
+        updatedAt: new Date().toISOString(),
+      },
+    });
+    setCachedBriefing(null);
     setIsDemoMode(true);
     setActiveTab('dashboard');
     pushToast('info', 'Viewing Sample Demo workspace. Sign in with Google to save changes to the cloud.');
@@ -809,6 +864,157 @@ function TaskSaathiApp() {
     } finally {
       setSavingTask(false);
     }
+  };
+
+  const persistMissionMeta = useCallback(
+    (updater: (prev: Record<string, TaskMissionMeta>) => Record<string, TaskMissionMeta>) => {
+      setMissionMetaMap((prev) => {
+        const next = updater(prev);
+        if (user && !isDemoMode) {
+          saveMissionMetaMap(user.uid, next);
+        }
+        return next;
+      });
+    },
+    [user, isDemoMode]
+  );
+
+  const handleSaveCapture = useCallback(
+    (item: CaptureItem) => {
+      setCaptures((prev) => {
+        const exists = prev.some((c) => c.id === item.id);
+        const next = exists ? prev.map((c) => (c.id === item.id ? item : c)) : [item, ...prev];
+        if (user && !isDemoMode) {
+          saveCaptureInbox(user.uid, next);
+        }
+        return next;
+      });
+    },
+    [user, isDemoMode]
+  );
+
+  const handleDeleteCapture = useCallback(
+    (id: string) => {
+      setCaptures((prev) => {
+        const next = prev.filter((c) => c.id !== id);
+        if (user && !isDemoMode) {
+          saveCaptureInbox(user.uid, next);
+        }
+        return next;
+      });
+      pushToast('info', 'Removed capture from inbox.');
+    },
+    [user, isDemoMode, pushToast]
+  );
+
+  const handleApproveCandidate = async (
+    candidate: ExtractedMissionCandidate,
+    capture: CaptureItem,
+    stage: MissionStage
+  ) => {
+    const subtasks = candidate.subtasks.map((title) => ({
+      id: makeSafeId('st'),
+      title: title.slice(0, 200),
+      completed: false,
+    }));
+
+    if (isDemoMode || !user) {
+      const taskId = makeSafeId('demo-task');
+      setTasks((prev) => [
+        {
+          id: taskId,
+          ownerId: 'demo',
+          title: candidate.title,
+          description: candidate.description,
+          notes: '',
+          priority: candidate.priority,
+          status: 'pending',
+          category: candidate.category,
+          dueDate: candidate.dueDate || todayDateKey(),
+          dueTime: candidate.dueTime || '',
+          reminderTime: '',
+          reminderStatus: 'none',
+          estimatedMinutes: candidate.estimatedMinutes || 30,
+          subtasks,
+          completedDateKey: '',
+          isDemo: true,
+        },
+        ...prev,
+      ]);
+      persistMissionMeta((prev) => ({
+        ...prev,
+        [taskId]: {
+          stage,
+          aiReason: candidate.aiReason,
+          sourceLabel: capture.sourceLabel,
+          sourceType: capture.sourceType,
+          updatedAt: new Date().toISOString(),
+        },
+      }));
+      pushToast('success', `Added "${candidate.title}" to Mission Board.`);
+      return;
+    }
+
+    const docRef = await addDoc(collection(db, 'tasks'), {
+      ownerId: user.uid,
+      title: candidate.title.slice(0, 160),
+      description: candidate.description.slice(0, 1000),
+      notes: '',
+      priority: candidate.priority,
+      status: 'pending',
+      category: candidate.category,
+      dueDate: sanitizeDateKey(candidate.dueDate) || todayDateKey(),
+      dueTime: sanitizeTimeKey(candidate.dueTime),
+      reminderTime: '',
+      reminderStatus: 'none',
+      estimatedMinutes: Math.max(0, Math.min(1440, Math.round(candidate.estimatedMinutes || 30))),
+      subtasks: sanitizeSubtasks(subtasks),
+      completedDateKey: '',
+      isDemo: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    persistMissionMeta((prev) => ({
+      ...prev,
+      [docRef.id]: {
+        stage,
+        aiReason: candidate.aiReason,
+        sourceLabel: capture.sourceLabel,
+        sourceType: capture.sourceType,
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+    pushToast('success', `Added "${candidate.title}" to Mission Board.`);
+  };
+
+  const handleChangeTaskStage = async (task: TaskItem, stage: MissionStage) => {
+    persistMissionMeta((prev) => ({
+      ...prev,
+      [task.id]: {
+        aiReason: prev[task.id]?.aiReason || '',
+        sourceLabel: prev[task.id]?.sourceLabel || '',
+        sourceType: prev[task.id]?.sourceType ?? null,
+        plannedStart: prev[task.id]?.plannedStart,
+        plannedEnd: prev[task.id]?.plannedEnd,
+        stage,
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+
+    if (stage === 'completed' && task.status !== 'completed') {
+      await handleToggleTaskStatus(task);
+      return;
+    }
+    if (stage !== 'completed' && task.status === 'completed') {
+      await handleToggleTaskStatus(task);
+      return;
+    }
+    pushToast('info', `Moved "${task.title}" to ${stage.replace('_', ' ')}.`);
+  };
+
+  const handleIntelligentReplan = () => {
+    setPlannerPrefillNonce((n) => n + 1);
+    setActiveTab('planner');
   };
 
   const handleQuickAddTask = async (title: string) => {
@@ -1298,12 +1504,14 @@ function TaskSaathiApp() {
   return (
     <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Desktop Dark Navy Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 bg-[#0F172A] text-slate-200 border-r border-slate-800/80 shrink-0 sticky top-0 h-screen">
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 bg-[#0B1224] text-slate-200 border-r border-slate-800/80 shrink-0 sticky top-0 h-screen">
         <div className="px-6 py-6 border-b border-slate-800/80">
           <div className="font-display text-xl font-bold tracking-tight text-white">
             TaskSaathi
           </div>
-          <p className="text-xs text-slate-400 mt-1">Small steps. Real progress.</p>
+          <p className="text-[11px] text-violet-300 mt-1">
+            Multilingual AI Mission Assistant
+          </p>
         </div>
 
         <nav className="flex-1 px-3 py-5 space-y-1 overflow-y-auto" aria-label="Main navigation">
@@ -1427,6 +1635,11 @@ function TaskSaathiApp() {
                   userName={user?.displayName || 'Friend'}
                   tasks={tasks}
                   focusSessions={focusSessions}
+                  dailyPlans={dailyPlans}
+                  captures={captures}
+                  missionMetaMap={missionMetaMap}
+                  cachedBriefing={cachedBriefing}
+                  onUpdateBriefing={setCachedBriefing}
                   hasMoreRecords={hasMoreTasks || hasMoreFocusSessions}
                   totalTaskCount={totalTaskCount}
                   onLoadMoreRecords={() => {
@@ -1440,6 +1653,7 @@ function TaskSaathiApp() {
                   onToggleTaskStatus={handleToggleTaskStatus}
                   onNavigate={setActiveTab}
                   onOpenCoach={() => setCoachOpen(true)}
+                  onIntelligentReplan={handleIntelligentReplan}
                   onVoiceCapture={(blob, durationSeconds) => {
                     setPendingAudioBlob(blob);
                     setPendingAudioDuration(durationSeconds ?? null);
@@ -1449,9 +1663,24 @@ function TaskSaathiApp() {
                 />
               )}
 
+              {activeTab === 'capture' && (
+                <CaptureInboxView
+                  captures={captures}
+                  language={preferences.preferredLanguage}
+                  sarvamConfigured={Boolean(health?.sarvamConfigured)}
+                  isDemoMode={isDemoMode}
+                  onSaveCapture={handleSaveCapture}
+                  onDeleteCapture={handleDeleteCapture}
+                  onApproveCandidate={handleApproveCandidate}
+                  onToast={pushToast}
+                />
+              )}
+
               {activeTab === 'tasks' && (
                 <TasksView
                   tasks={tasks}
+                  dailyPlans={dailyPlans}
+                  missionMetaMap={missionMetaMap}
                   hasMoreTasks={hasMoreTasks}
                   totalTaskCount={totalTaskCount}
                   onLoadMoreTasks={() => setTasksLimit((n) => n + 200)}
@@ -1468,6 +1697,7 @@ function TaskSaathiApp() {
                   }}
                   onDeleteRequest={(task) => setDeleteTarget(task)}
                   onToggleStatus={handleToggleTaskStatus}
+                  onChangeStage={handleChangeTaskStage}
                   onUpdateSubtasks={handleUpdateSubtasks}
                   onToast={pushToast}
                 />
@@ -1475,6 +1705,8 @@ function TaskSaathiApp() {
 
               {activeTab === 'planner' && (
                 <PlannerView
+                  tasks={tasks}
+                  prefillNonce={plannerPrefillNonce}
                   language={preferences.preferredLanguage}
                   sarvamConfigured={Boolean(health?.sarvamConfigured)}
                   isDemoMode={isDemoMode}
@@ -1494,6 +1726,11 @@ function TaskSaathiApp() {
                 <FocusView
                   tasks={tasks}
                   focusSessions={focusSessions}
+                  cachedBriefing={cachedBriefing}
+                  language={preferences.preferredLanguage}
+                  speaker={preferences.ttsSpeaker}
+                  sarvamConfigured={Boolean(health?.sarvamConfigured)}
+                  isDemoMode={isDemoMode}
                   hasMoreSessions={hasMoreFocusSessions}
                   totalSessionCount={totalFocusCount}
                   onLoadMoreSessions={() => setFocusLimit((n) => n + 250)}
@@ -1532,6 +1769,7 @@ function TaskSaathiApp() {
                 <InsightsView
                   tasks={tasks}
                   focusSessions={focusSessions}
+                  missionMetaMap={missionMetaMap}
                   hasMoreRecords={hasMoreTasks || hasMoreFocusSessions}
                   totalTaskCount={totalTaskCount}
                   totalSessionCount={totalFocusCount}
@@ -1597,7 +1835,7 @@ function TaskSaathiApp() {
           type="button"
           onClick={() => setMobileMoreOpen(true)}
           className={`flex flex-col items-center justify-center gap-1 text-[10px] font-medium ${
-            ['voice', 'insights', 'settings'].includes(activeTab)
+            ['voice', 'focus', 'insights', 'settings'].includes(activeTab)
               ? 'text-violet-700 dark:text-violet-400'
               : 'text-slate-500 dark:text-slate-400'
           }`}

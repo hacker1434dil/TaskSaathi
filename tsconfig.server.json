@@ -11,5 +11,5 @@
     "allowImportingTsExtensions": true,
     "isolatedModules": true
   },
-  "include": ["server.ts"]
+  "include": ["server.ts", "server/**/*.ts", "src/lib/sarvamConfig.ts"]
 }

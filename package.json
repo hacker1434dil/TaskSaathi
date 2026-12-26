@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
-    "test:unit": "tsx --test tests/functional.test.ts tests/security.test.ts",
+    "test:unit": "tsx --test tests/functional.test.ts tests/security.test.ts tests/sarvam-ecosystem.test.ts",
     "test:api": "node --test tests/api-validation.test.ts"
   },
   "dependencies": {

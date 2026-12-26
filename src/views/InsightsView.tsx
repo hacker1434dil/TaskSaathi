@@ -12,13 +12,20 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { FocusSessionItem, SupportedLanguageCode, TaskItem } from '../types';
+import type {
+  FocusSessionItem,
+  SupportedLanguageCode,
+  TaskItem,
+  TaskMissionMeta,
+} from '../types';
 import { calculateStreakDays, getLast7DayKeys, isTaskOverdue, todayDateKey } from '../lib/dates';
+import { MISSION_STAGE_META, MISSION_STAGE_ORDER, resolveTaskStage } from '../lib/missions';
 import { generateWeeklySummary } from '../lib/api';
 
 interface InsightsViewProps {
   tasks: TaskItem[];
   focusSessions: FocusSessionItem[];
+  missionMetaMap?: Record<string, TaskMissionMeta>;
   hasMoreRecords?: boolean;
   totalTaskCount?: number | null;
   totalSessionCount?: number | null;
@@ -31,6 +38,7 @@ interface InsightsViewProps {
 export function InsightsView({
   tasks,
   focusSessions,
+  missionMetaMap = {},
   hasMoreRecords = false,
   totalTaskCount = null,
   totalSessionCount = null,
@@ -92,6 +100,21 @@ export function InsightsView({
     { name: 'Completed', value: metrics.completedTotal, color: '#059669' },
     { name: 'Pending', value: metrics.pendingTotal, color: '#6d28d9' },
   ].filter((d) => d.value > 0);
+
+  const stageCounts = useMemo(() => {
+    const counts = {
+      captured: 0,
+      reviewed: 0,
+      planned: 0,
+      in_progress: 0,
+      completed: 0,
+    };
+    for (const task of tasks) {
+      const stage = resolveTaskStage(task, missionMetaMap[task.id]);
+      counts[stage] += 1;
+    }
+    return counts;
+  }, [tasks, missionMetaMap]);
 
   const handleGenerateSummary = async () => {
     setLoadingSummary(true);
@@ -229,6 +252,44 @@ export function InsightsView({
           )}
         </section>
       </div>
+
+      {/* Mission Pipeline Funnel */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
+          <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+            Mission pipeline breakdown
+          </h2>
+          <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            {tasks.length} total missions across 5 stages
+          </span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
+          {MISSION_STAGE_ORDER.map((stage) => {
+            const count = stageCounts[stage];
+            const pct = tasks.length > 0 ? Math.round((count / tasks.length) * 100) : 0;
+            return (
+              <div key={stage} className="space-y-2">
+                <div className="flex items-baseline justify-between gap-2 text-xs">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">
+                    {MISSION_STAGE_META[stage].label}
+                  </span>
+                  <span className="font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
+                    {count}
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      stage === 'completed' ? 'bg-emerald-600' : 'bg-violet-600'
+                    }`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
       {/* AI Weekly Summary */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6">

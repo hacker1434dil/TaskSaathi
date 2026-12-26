@@ -1,13 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pause, Play, RotateCcw } from 'lucide-react';
+import { Check, Copy, Loader2, Pause, Play, RotateCcw, Sparkles, Volume2 } from 'lucide-react';
 import { CircularProgress } from '../components/CircularProgress';
-import type { FocusModeType, FocusSessionItem, TaskItem } from '../types';
-import { todayDateKey } from '../lib/dates';
+import type {
+  BulbulSpeakerId,
+  FocusModeType,
+  FocusSessionItem,
+  MissionBriefingResponse,
+  SupportedLanguageCode,
+  TaskItem,
+} from '../types';
+import { formatCurrentDateLabel, todayDateKey } from '../lib/dates';
 import { persistFocusSessionSafely } from '../lib/focus';
+import { buildPlainTextRecap } from '../lib/missions';
+import { synthesizeSpeech } from '../lib/api';
 
 interface FocusViewProps {
   tasks: TaskItem[];
   focusSessions: FocusSessionItem[];
+  cachedBriefing?: MissionBriefingResponse | null;
+  language?: SupportedLanguageCode;
+  speaker?: BulbulSpeakerId;
+  sarvamConfigured?: boolean;
+  isDemoMode?: boolean;
   hasMoreSessions?: boolean;
   totalSessionCount?: number | null;
   onLoadMoreSessions?: () => void;
@@ -32,6 +46,11 @@ interface FocusViewProps {
 export function FocusView({
   tasks,
   focusSessions,
+  cachedBriefing = null,
+  language = 'en-IN',
+  speaker = 'shubh_enhi_ads',
+  sarvamConfigured = false,
+  isDemoMode = false,
   hasMoreSessions = false,
   totalSessionCount = null,
   onLoadMoreSessions,
@@ -56,6 +75,10 @@ export function FocusView({
   const [savingSession, setSavingSession] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [backdropFailed, setBackdropFailed] = useState(false);
+  const [recapSpeaking, setRecapSpeaking] = useState(false);
+  const [copiedRecap, setCopiedRecap] = useState(false);
+  const recapAudioRef = useRef<HTMLAudioElement | null>(null);
+  const recapUrlRef = useRef<string | null>(null);
 
   // Use reliable target end timestamp instead of decrementing blindly.
   const endTimeRef = useRef<number | null>(null);
@@ -66,6 +89,14 @@ export function FocusView({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (recapAudioRef.current) {
+        recapAudioRef.current.pause();
+        recapAudioRef.current = null;
+      }
+      if (recapUrlRef.current) {
+        URL.revokeObjectURL(recapUrlRef.current);
+        recapUrlRef.current = null;
+      }
     };
   }, []);
 
@@ -237,14 +268,82 @@ export function FocusView({
     .filter((s) => s.dateKey === todayDateKey())
     .reduce((sum, s) => sum + s.completedMinutes, 0);
 
+  const recapText = useMemo(() => {
+    const today = todayDateKey();
+    const completedToday = tasks.filter(
+      (t) => t.status === 'completed' && t.completedDateKey === today
+    );
+    const pendingToday = tasks.filter(
+      (t) => t.status === 'pending' && (!t.dueDate || t.dueDate <= today)
+    );
+    return buildPlainTextRecap({
+      dateLabel: formatCurrentDateLabel(),
+      completedToday,
+      pendingToday,
+      focusMinutesToday: todayFocusMinutes,
+      aiBriefing: cachedBriefing?.briefing,
+    });
+  }, [tasks, todayFocusMinutes, cachedBriefing]);
+
+  const handleCopyRecap = async () => {
+    try {
+      await navigator.clipboard.writeText(recapText);
+      setCopiedRecap(true);
+      onToast('success', 'Daily recap copied to clipboard.');
+      window.setTimeout(() => setCopiedRecap(false), 1800);
+    } catch {
+      onToast('error', 'Could not copy recap automatically. Select the text below to copy.');
+    }
+  };
+
+  const handlePlayRecapAudio = async () => {
+    if (isDemoMode) {
+      onToast('info', 'Sign in with Google to play audio briefings via Sarvam Bulbul.');
+      return;
+    }
+    if (!sarvamConfigured) {
+      onToast('error', 'Add SARVAM_API_KEY on the server to enable audio briefings.');
+      return;
+    }
+    setRecapSpeaking(true);
+    try {
+      const spokenScript = cachedBriefing?.briefing
+        ? `${cachedBriefing.headline}. ${cachedBriefing.briefing}`
+        : `You have logged ${todayFocusMinutes} minutes of focus today. ${tasks.filter((t) => t.status === 'completed' && t.completedDateKey === todayDateKey()).length} missions completed so far.`;
+      const res = await synthesizeSpeech({
+        text: spokenScript.slice(0, 1000),
+        language_code: language,
+        speaker,
+      });
+      const binary = atob(res.audioBase64);
+      const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      if (recapUrlRef.current) URL.revokeObjectURL(recapUrlRef.current);
+      const url = URL.createObjectURL(new Blob([bytes], { type: res.mimeType || 'audio/wav' }));
+      recapUrlRef.current = url;
+      const audio = new Audio(url);
+      recapAudioRef.current = audio;
+      await audio.play();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Audio briefing playback failed.');
+    } finally {
+      if (mountedRef.current) setRecapSpeaking(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-          Focus Mode
+        <p className="text-xs font-medium text-violet-700 dark:text-violet-400">
+          Execute &rarr; Review
+        </p>
+        <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white mt-0.5">
+          Focus &amp; Recap Studio
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-          Clock-accurate Pomodoro timer with persistent session history.
+          Clock-accurate Pomodoro timer, persistent focus logs, spoken audio briefings, and shareable daily recaps.
         </p>
       </div>
 
@@ -470,6 +569,50 @@ export function FocusView({
                   Load older
                 </button>
               </div>
+            )}
+          </section>
+
+          {/* Audio Briefing & Recap Studio */}
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-violet-700 dark:text-violet-400" />
+                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Recap &amp; audio briefing
+                </h2>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handlePlayRecapAudio()}
+                  disabled={recapSpeaking || isDemoMode || !sarvamConfigured}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-800 text-white text-xs font-medium whitespace-nowrap disabled:opacity-50"
+                >
+                  {recapSpeaking ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5" />
+                  )}
+                  Listen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyRecap()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium whitespace-nowrap"
+                >
+                  {copiedRecap ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedRecap ? 'Copied' : 'Copy note'}
+                </button>
+              </div>
+            </div>
+
+            <pre className="whitespace-pre-wrap font-mono text-xs text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-4 max-h-56 overflow-y-auto leading-relaxed">
+              {recapText}
+            </pre>
+            {!sarvamConfigured && !isDemoMode && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Add <code className="font-mono">SARVAM_API_KEY</code> on the server to read this recap aloud with Bulbul v4 Flash.
+              </p>
             )}
           </section>
         </div>

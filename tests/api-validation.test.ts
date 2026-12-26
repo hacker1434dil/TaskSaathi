@@ -12,6 +12,8 @@ const PROTECTED_ENDPOINTS = [
   '/api/ai/interpret-command',
   '/api/ai/assistant',
   '/api/ai/weekly-summary',
+  '/api/ai/extract-missions',
+  '/api/ai/mission-briefing',
   '/api/voice/speak',
   '/api/voice/transcribe',
 ];
@@ -519,3 +521,38 @@ test('unsafe TRUST_PROXY=true falls back safely to 1 trusted proxy hop and warns
     });
   }
 });
+
+test('all Sarvam ecosystem integration routes reject unauthenticated calls with 401 and emit RateLimit headers', async () => {
+  const routes: Array<{ method: 'GET' | 'POST'; path: string }> = [
+    { method: 'GET', path: '/api/integrations/sarvam/registry' },
+    { method: 'GET', path: '/api/integrations/sarvam/health' },
+    { method: 'POST', path: '/api/integrations/sarvam/embeddings' },
+    { method: 'POST', path: '/api/integrations/sarvam/decisions' },
+    { method: 'POST', path: '/api/integrations/sarvam/dictate' },
+    { method: 'POST', path: '/api/integrations/sarvam/translate' },
+    { method: 'POST', path: '/api/integrations/sarvam/doc-ai/jobs' },
+    { method: 'GET', path: '/api/integrations/sarvam/doc-ai/jobs/job_test123/status' },
+    { method: 'GET', path: '/api/integrations/sarvam/doc-ai/jobs/job_test123/results' },
+    { method: 'GET', path: '/api/integrations/sarvam/voice-agents/status' },
+    { method: 'POST', path: '/api/integrations/sarvam/dubbing/jobs' },
+    { method: 'POST', path: '/api/integrations/sarvam/dubbing/jobs/dub_test123/start' },
+    { method: 'GET', path: '/api/integrations/sarvam/dubbing/jobs/dub_test123/status' },
+    { method: 'GET', path: '/api/integrations/sarvam/dubbing/jobs/dub_test123/exports' },
+    { method: 'GET', path: '/api/integrations/sarvam/managed-agents' },
+    { method: 'GET', path: '/api/integrations/sarvam/managed-agents/conversations' },
+  ];
+
+  for (const route of routes) {
+    const res = await fetch(`${BASE_URL}${route.path}`, {
+      method: route.method,
+      headers: route.method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+      body: route.method === 'POST' ? '{}' : undefined,
+    });
+    assert.equal(res.status, 401, `Expected 401 for unauthenticated ${route.method} ${route.path}`);
+    assert.ok(res.headers.get('ratelimit'), `Missing RateLimit header on ${route.method} ${route.path}`);
+    assert.equal(res.headers.get('x-ratelimit-limit'), null, 'Legacy X-RateLimit headers must stay disabled');
+    const body = (await res.json()) as { error?: string };
+    assert.equal(body.error, 'UNAUTHORIZED');
+  }
+});
+

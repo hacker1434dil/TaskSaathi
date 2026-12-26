@@ -86,3 +86,251 @@ export function isTrustedSarvamUrl(rawUrl: string): boolean {
 export function getValidatedSarvamEndpoint(endpoint: SarvamEndpointKey): string {
   return parseAndValidateSarvamUrl(SARVAM_ENDPOINTS[endpoint]).href;
 }
+
+// =====================================================================
+// Extended Sarvam AI Ecosystem Configuration (Official Multi-Host Map)
+// =====================================================================
+
+export const SARVAM_APPS_HOSTNAME = 'apps.sarvam.ai' as const;
+export const SARVAM_APPS_ORIGIN = `${SARVAM_ALLOWED_PROTOCOL}//${SARVAM_APPS_HOSTNAME}` as const;
+
+export const SARVAM_MANAGED_AGENTS_HOSTNAME = 'chat.sarvamclaw.sarvam.ai' as const;
+export const SARVAM_MANAGED_AGENTS_ORIGIN =
+  `${SARVAM_ALLOWED_PROTOCOL}//${SARVAM_MANAGED_AGENTS_HOSTNAME}` as const;
+
+export type SarvamHostGroup = 'api' | 'apps' | 'managed_agents';
+
+const HOST_GROUP_ALLOWLIST: Record<SarvamHostGroup, string> = {
+  api: SARVAM_ALLOWED_HOSTNAME,
+  apps: SARVAM_APPS_HOSTNAME,
+  managed_agents: SARVAM_MANAGED_AGENTS_HOSTNAME,
+};
+
+/**
+ * Exact static endpoints across the Sarvam AI ecosystem.
+ * Dynamic job/org/workspace IDs are always sanitized with sanitizeSarvamPathId().
+ */
+export const SARVAM_ECOSYSTEM_ENDPOINTS = Object.freeze({
+  chatCompletions: `${SARVAM_ALLOWED_ORIGIN}/v2/chat/completions`,
+  speechToText: `${SARVAM_ALLOWED_ORIGIN}/speech-to-text`,
+  textToSpeech: `${SARVAM_ALLOWED_ORIGIN}/text-to-speech`,
+  embeddings: `${SARVAM_ALLOWED_ORIGIN}/v2/embeddings`,
+  decisions: `${SARVAM_ALLOWED_ORIGIN}/v2/systemone`,
+  dictate: `${SARVAM_ALLOWED_ORIGIN}/v2/dictate`,
+  translate: `${SARVAM_ALLOWED_ORIGIN}/translate`,
+  docAiUpload: `${SARVAM_ALLOWED_ORIGIN}/doc-ai/v1/job/upload`,
+  docAiParse: `${SARVAM_ALLOWED_ORIGIN}/doc-ai/v1/job/parse`,
+  docAiExtract: `${SARVAM_ALLOWED_ORIGIN}/doc-ai/v1/job/extract`,
+  docAiSplit: `${SARVAM_ALLOWED_ORIGIN}/doc-ai/v1/job/split`,
+  docAiClassify: `${SARVAM_ALLOWED_ORIGIN}/doc-ai/v1/job/classify`,
+  dubbingJobs: `${SARVAM_ALLOWED_ORIGIN}/dubbing/jobs`,
+  managedAgentsList: `${SARVAM_MANAGED_AGENTS_ORIGIN}/v2/agents`,
+  managedAgentsConversations: `${SARVAM_MANAGED_AGENTS_ORIGIN}/v1/conversations`,
+} as const);
+
+export const SARVAM_SERVICE_PATH_PATTERNS: Record<SarvamHostGroup, ReadonlyArray<RegExp>> = {
+  api: [
+    /^\/v2\/chat\/completions$/,
+    /^\/speech-to-text$/,
+    /^\/text-to-speech$/,
+    /^\/v2\/embeddings$/,
+    /^\/v2\/systemone$/,
+    /^\/v2\/dictate$/,
+    /^\/translate$/,
+    /^\/doc-ai\/v1\/job\/(upload|parse|extract|split|classify)$/,
+    /^\/doc-ai\/v1\/job\/[a-zA-Z0-9_-]{1,128}\/(status|results|download-url)$/,
+    /^\/dubbing\/jobs$/,
+    /^\/dubbing\/jobs\/[a-zA-Z0-9_-]{1,128}\/(start|live-status|export-status)$/,
+  ],
+  apps: [
+    /^\/api\/(app-authoring|sarvam-kb|scheduling|outbounds|analytics|evals)\/v1\/orgs\/[a-zA-Z0-9_-]{1,128}\/workspaces\/[a-zA-Z0-9_-]{1,128}(\/[a-zA-Z0-9_-]{1,128})*$/,
+  ],
+  managed_agents: [
+    /^\/v2\/agents(\/[a-zA-Z0-9_-]{1,128})?$/,
+    /^\/v1\/conversations(\/[a-zA-Z0-9_-]{1,128}(\/messages)?)?$/,
+  ],
+};
+
+const SAFE_PATH_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export function sanitizeSarvamPathId(rawId: string, label = 'ID'): string {
+  const trimmed = rawId.trim();
+  if (!SAFE_PATH_ID_RE.test(trimmed)) {
+    throw new Error(`Invalid Sarvam ${label} format.`);
+  }
+  return trimmed;
+}
+
+/**
+ * Validates any Sarvam service URL against its exact host group and allowed path pattern.
+ * Query strings are allowed strictly on read endpoints when explicitly opted in.
+ */
+export function parseAndValidateSarvamServiceUrl(
+  rawUrl: string,
+  hostGroup: SarvamHostGroup,
+  options: { allowQuery?: boolean } = {}
+): URL {
+  if (typeof rawUrl !== 'string' || rawUrl.length === 0 || rawUrl !== rawUrl.trim()) {
+    throw new Error('Sarvam service URL must be a non-empty trimmed string.');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Sarvam service URL is malformed.');
+  }
+  if (parsed.protocol !== SARVAM_ALLOWED_PROTOCOL) {
+    throw new Error(`Sarvam service URL must use HTTPS, got "${parsed.protocol}".`);
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error('Sarvam service URL must not include embedded credentials.');
+  }
+  if (parsed.port !== '') {
+    throw new Error(`Sarvam service URL must not specify a non-default port, got "${parsed.port}".`);
+  }
+  const expectedHost = HOST_GROUP_ALLOWLIST[hostGroup];
+  if (parsed.hostname !== expectedHost) {
+    throw new Error(`Sarvam service hostname must strictly equal "${expectedHost}".`);
+  }
+  if (parsed.hash !== '') {
+    throw new Error('Sarvam service URL must not include fragments.');
+  }
+  if (!options.allowQuery && parsed.search !== '') {
+    throw new Error('Sarvam service URL must not include unexpected query strings.');
+  }
+  if (parsed.pathname.includes('..') || parsed.pathname.includes('//')) {
+    throw new Error('Sarvam service URL path must not contain traversal segments.');
+  }
+  const patterns = SARVAM_SERVICE_PATH_PATTERNS[hostGroup];
+  if (!patterns.some((re) => re.test(parsed.pathname))) {
+    throw new Error(`Unexpected Sarvam ${hostGroup} endpoint path: "${parsed.pathname}".`);
+  }
+  return parsed;
+}
+
+export function isTrustedSarvamServiceUrl(
+  rawUrl: string,
+  hostGroup: SarvamHostGroup,
+  options: { allowQuery?: boolean } = {}
+): boolean {
+  try {
+    parseAndValidateSarvamServiceUrl(rawUrl, hostGroup, options);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function buildDocAiJobUrl(
+  jobId: string,
+  suffix: 'status' | 'results' | 'download-url'
+): string {
+  const safeId = sanitizeSarvamPathId(jobId, 'jobId');
+  return parseAndValidateSarvamServiceUrl(
+    `${SARVAM_ALLOWED_ORIGIN}/doc-ai/v1/job/${safeId}/${suffix}`,
+    'api'
+  ).href;
+}
+
+export function buildDubbingJobUrl(
+  jobId: string,
+  suffix: 'start' | 'live-status' | 'export-status'
+): string {
+  const safeId = sanitizeSarvamPathId(jobId, 'jobId');
+  return parseAndValidateSarvamServiceUrl(
+    `${SARVAM_ALLOWED_ORIGIN}/dubbing/jobs/${safeId}/${suffix}`,
+    'api'
+  ).href;
+}
+
+export function buildVoiceAgentsUrl(
+  service: 'app-authoring' | 'sarvam-kb' | 'scheduling' | 'outbounds' | 'analytics' | 'evals',
+  orgId: string,
+  workspaceId: string,
+  resourcePath = ''
+): string {
+  const safeOrg = sanitizeSarvamPathId(orgId, 'orgId');
+  const safeWorkspace = sanitizeSarvamPathId(workspaceId, 'workspaceId');
+  const trimmedResource = resourcePath.replace(/^\/+/, '');
+  if (trimmedResource) {
+    for (const seg of trimmedResource.split('/')) {
+      sanitizeSarvamPathId(seg, 'resource');
+    }
+  }
+  const full = `${SARVAM_APPS_ORIGIN}/api/${service}/v1/orgs/${safeOrg}/workspaces/${safeWorkspace}${
+    trimmedResource ? `/${trimmedResource}` : ''
+  }`;
+  return parseAndValidateSarvamServiceUrl(full, 'apps').href;
+}
+
+/**
+ * Separate validator exclusively for pre-signed upload/download URLs returned by Sarvam APIs
+ * (such as Document AI and Dubbing). NEVER use this for API calls carrying Sarvam credentials,
+ * and NEVER weaken parseAndValidateSarvamUrl.
+ */
+const TRUSTED_SIGNED_HOST_EXACT = new Set<string>([
+  'storage.googleapis.com',
+  'api.sarvam.ai',
+]);
+
+const TRUSTED_SIGNED_HOST_SUFFIXES = [
+  '.blob.core.windows.net',
+  '.amazonaws.com',
+  '.sarvam.ai',
+] as const;
+
+const IPV4_LITERAL_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
+
+export function validateSarvamSignedTransferUrl(rawUrl: string): URL {
+  if (typeof rawUrl !== 'string' || rawUrl.length === 0 || rawUrl !== rawUrl.trim()) {
+    throw new Error('Signed transfer URL must be a non-empty trimmed string.');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Signed transfer URL is malformed.');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Signed transfer URL must use HTTPS.');
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error('Signed transfer URL must not contain embedded credentials.');
+  }
+  if (parsed.port !== '') {
+    throw new Error('Signed transfer URL must use the default HTTPS port.');
+  }
+  if (parsed.hash !== '') {
+    throw new Error('Signed transfer URL must not contain fragments.');
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.includes(':') ||
+    IPV4_LITERAL_RE.test(host)
+  ) {
+    throw new Error('Signed transfer URL hostname is not permitted.');
+  }
+
+  const matchesExact = TRUSTED_SIGNED_HOST_EXACT.has(host);
+  const matchesSuffix = TRUSTED_SIGNED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
+  if (!matchesExact && !matchesSuffix) {
+    throw new Error(`Signed transfer URL hostname "${host}" is not on the trusted storage allowlist.`);
+  }
+
+  return parsed;
+}
+
+export function isTrustedSignedTransferUrl(rawUrl: string): boolean {
+  try {
+    validateSarvamSignedTransferUrl(rawUrl);
+    return true;
+  } catch {
+    return false;
+  }
+}
+

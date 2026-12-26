@@ -266,3 +266,76 @@ export async function synthesizeSpeech(body: {
     body: JSON.stringify(body),
   });
 }
+
+export async function extractMissionsFromCapture(body: {
+  content: string;
+  sourceType:
+    | 'voice'
+    | 'pdf'
+    | 'notes'
+    | 'syllabus'
+    | 'assignment'
+    | 'timetable'
+    | 'project'
+    | 'text';
+  sourceLabel?: string;
+  todayDate: string;
+  language: SupportedLanguageCode;
+}): Promise<{
+  summary: string;
+  candidates: Array<{
+    id: string;
+    title: string;
+    description: string;
+    priority: 'high' | 'medium' | 'low';
+    category: 'Study' | 'Work' | 'Personal' | 'Health' | 'Other';
+    dueDate: string;
+    dueTime: string;
+    estimatedMinutes: number;
+    aiReason: string;
+    subtasks: string[];
+    suggestedStage: 'captured' | 'reviewed';
+  }>;
+}> {
+  const headers = await getAuthHeaders();
+  return fetchJsonWithTimeout(
+    '/api/ai/extract-missions',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    },
+    45_000
+  );
+}
+
+export async function generateMissionBriefing(body: {
+  todayDate: string;
+  language: SupportedLanguageCode;
+  unprocessedCapturesCount: number;
+  focusMinutesToday: number;
+  planSummary?: string;
+  tasks: Array<{
+    id: string;
+    title: string;
+    priority: 'high' | 'medium' | 'low';
+    status: 'pending' | 'completed';
+    stage?: 'captured' | 'reviewed' | 'planned' | 'in_progress' | 'completed';
+    dueDate: string;
+    dueTime: string;
+    estimatedMinutes: number;
+  }>;
+}): Promise<{
+  headline: string;
+  briefing: string;
+  focusTip: string;
+  topThree: Array<{ taskId: string; reason: string }>;
+}> {
+  const headers = await getAuthHeaders();
+  return fetchJsonWithTimeout('/api/ai/mission-briefing', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  });
+}
+

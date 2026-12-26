@@ -285,3 +285,134 @@ test('validateSchedule handles exact 15-minute window and empty slot list', () =
   assert.equal(validateSchedule([], '09:00', '18:00').valid, false);
 });
 
+// ---------- E. Mission Assistant Helpers ----------
+
+test('resolveTaskStage and stage navigation follow the 5-stage Mission Board workflow', async () => {
+  const { resolveTaskStage, getNextMissionStage, getPrevMissionStage } = await import('../src/lib/missions.ts');
+  const baseTask = {
+    id: 'm1',
+    ownerId: 'u1',
+    title: 'Revise DBMS joins',
+    description: '',
+    notes: '',
+    priority: 'high' as const,
+    status: 'pending' as const,
+    category: 'Study' as const,
+    dueDate: '',
+    dueTime: '',
+    reminderTime: '',
+    reminderStatus: 'none' as const,
+    estimatedMinutes: 0,
+    subtasks: [],
+    completedDateKey: '',
+    isDemo: false,
+  };
+
+  assert.equal(resolveTaskStage(baseTask), 'captured');
+  assert.equal(resolveTaskStage({ ...baseTask, dueDate: '2026-12-26', estimatedMinutes: 45 }), 'reviewed');
+  assert.equal(resolveTaskStage(baseTask, undefined, new Set(['revise dbms joins'])), 'planned');
+  assert.equal(
+    resolveTaskStage({
+      ...baseTask,
+      subtasks: [{ id: 's1', title: 'Read chapter', completed: true }],
+    }),
+    'in_progress'
+  );
+  assert.equal(resolveTaskStage({ ...baseTask, status: 'completed' }), 'completed');
+
+  assert.equal(getNextMissionStage('captured'), 'reviewed');
+  assert.equal(getNextMissionStage('completed'), null);
+  assert.equal(getPrevMissionStage('captured'), null);
+  assert.equal(getPrevMissionStage('in_progress'), 'planned');
+});
+
+test('rankTopMissions, buildReplanPromptFromTasks, and buildPlainTextRecap stay grounded in real data', async () => {
+  const {
+    rankTopMissions,
+    buildWeeklyHorizon,
+    buildReplanPromptFromTasks,
+    buildPlainTextRecap,
+  } = await import('../src/lib/missions.ts');
+
+  const today = '2026-12-26';
+  const tasks = [
+    {
+      id: 't-low',
+      ownerId: 'u1',
+      title: 'Clean desk',
+      description: '',
+      notes: '',
+      priority: 'low' as const,
+      status: 'pending' as const,
+      category: 'Personal' as const,
+      dueDate: '2026-12-30',
+      dueTime: '',
+      reminderTime: '',
+      reminderStatus: 'none' as const,
+      estimatedMinutes: 20,
+      subtasks: [],
+      completedDateKey: '',
+      isDemo: false,
+    },
+    {
+      id: 't-overdue',
+      ownerId: 'u1',
+      title: 'Submit OS lab report',
+      description: '',
+      notes: '',
+      priority: 'high' as const,
+      status: 'pending' as const,
+      category: 'Study' as const,
+      dueDate: '2026-12-25',
+      dueTime: '17:00',
+      reminderTime: '',
+      reminderStatus: 'none' as const,
+      estimatedMinutes: 60,
+      subtasks: [],
+      completedDateKey: '',
+      isDemo: false,
+    },
+    {
+      id: 't-done',
+      ownerId: 'u1',
+      title: 'Morning run',
+      description: '',
+      notes: '',
+      priority: 'medium' as const,
+      status: 'completed' as const,
+      category: 'Health' as const,
+      dueDate: today,
+      dueTime: '',
+      reminderTime: '',
+      reminderStatus: 'none' as const,
+      estimatedMinutes: 30,
+      subtasks: [],
+      completedDateKey: today,
+      isDemo: false,
+    },
+  ];
+
+  const ranked = rankTopMissions(tasks, {}, null, 3, today);
+  assert.equal(ranked.length, 2);
+  assert.equal(ranked[0].task.id, 't-overdue');
+  assert.ok(ranked[0].reason.includes('Past its target deadline'));
+
+  const horizon = buildWeeklyHorizon(tasks, 0, 7);
+  assert.equal(horizon.length, 7);
+
+  const replan = buildReplanPromptFromTasks(tasks, today);
+  assert.ok(replan.naturalLanguageInput.includes('Submit OS lab report'));
+  assert.ok(!replan.naturalLanguageInput.includes('Morning run'));
+
+  const recap = buildPlainTextRecap({
+    dateLabel: 'Saturday, 26 December 2026',
+    completedToday: [tasks[2]],
+    pendingToday: [tasks[1]],
+    focusMinutesToday: 45,
+  });
+  assert.ok(recap.includes('Focus logged today: 45 min'));
+  assert.ok(recap.includes('[x] Morning run'));
+  assert.ok(recap.includes('[ ] Submit OS lab report'));
+});
+
+

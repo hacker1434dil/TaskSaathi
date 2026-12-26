@@ -132,8 +132,40 @@ To test `firestore.rules` owner isolation locally against an emulator without to
 | `POST /api/voice/transcribe` | Bearer ID Token | Transcribe up to 30s audio in memory (`saaras:v4`) |
 | `POST /api/voice/speak` | Bearer ID Token | Synthesize speech audio (`bulbul:v4-flash`) |
 
+## Sarvam AI Product Registry (12 Products)
+
+All Sarvam AI requests run exclusively on the Express backend with strict URL validation (`src/lib/sarvamConfig.ts`), Firebase ID token verification, cost-tiered `express-rate-limit` middleware before auth, daily per-user quotas (`server/sarvam/quota.ts`), and bounded timeouts. No API key is ever prefixed with `VITE_` or exposed to client code.
+
+| Product | Endpoint | Backend Module | Required Env Vars | Quota Tier |
+| --- | --- | --- | --- | --- |
+| Sarvam 105B (Chat Completions) | `POST https://api.sarvam.ai/v2/chat/completions` | `server/sarvam/services/chatService.ts` + `server.ts` | `SARVAM_API_KEY` | `standard` |
+| Saaras v4 (Speech-to-Text) | `POST https://api.sarvam.ai/speech-to-text` | `server/sarvam/services/speechService.ts` + `server.ts` | `SARVAM_API_KEY` | `media` |
+| Bulbul v4 Flash (Text-to-Speech) | `POST https://api.sarvam.ai/text-to-speech` | `server/sarvam/services/speechService.ts` + `server.ts` | `SARVAM_API_KEY` | `media` |
+| Token Factory Embeddings API | `POST https://api.sarvam.ai/v2/embeddings` | `server/sarvam/services/tokenFactoryService.ts` | `SARVAM_API_KEY` | `standard` |
+| Sarvam Prism Decisions API | `POST https://api.sarvam.ai/v2/systemone` | `server/sarvam/services/tokenFactoryService.ts` | `SARVAM_API_KEY` | `standard` |
+| Dictate API | `POST https://api.sarvam.ai/v2/dictate` | `server/sarvam/services/speechService.ts` | `SARVAM_API_KEY` | `media` |
+| Mayura Translate (`mayura:v1`, <=1,000 chars) | `POST https://api.sarvam.ai/translate` | `server/sarvam/services/translateService.ts` | `SARVAM_API_KEY` | `standard` |
+| Sarvam Translate (`sarvam-translate:v1`, <=2,000 chars) | `POST https://api.sarvam.ai/translate` | `server/sarvam/services/translateService.ts` | `SARVAM_API_KEY` | `standard` |
+| Document AI v1 | `POST https://api.sarvam.ai/doc-ai/v1/job/{parse\|extract\|split\|classify}` | `server/sarvam/services/documentAiService.ts` | `SARVAM_API_KEY` | `doc` |
+| Voice Agents | `https://apps.sarvam.ai/api/{service}/v1/orgs/{org}/workspaces/{ws}/...` | `server/sarvam/services/voiceAgentsService.ts` | `SARVAM_API_KEY`, `SARVAM_VOICE_ORG_ID`, `SARVAM_VOICE_WORKSPACE_ID`, `SARVAM_VOICE_AGENT_ID` | `agent` |
+| Content Studio Dubbing API | `POST https://api.sarvam.ai/dubbing/jobs` | `server/sarvam/services/dubbingService.ts` | `SARVAM_API_KEY` | `media` |
+| Managed Agents / CoWork | `https://chat.sarvamclaw.sarvam.ai/v2/agents` & `/v1/conversations` | `server/sarvam/services/managedAgentsService.ts` | `SARVAM_API_KEY`, `SARVAM_MANAGED_AGENT_ID` | `agent` |
+
+### Integration Health & Quotas
+- `GET /api/integrations/sarvam/registry` (authenticated): returns the 12-product registry metadata.
+- `GET /api/integrations/sarvam/health` (authenticated): reports `setup_required`, `configured_unverified`, `verified`, or `error` **without making upstream API calls**. Presence of `SARVAM_API_KEY` alone reports `configured_unverified` until a real request succeeds and records `lastVerifiedAt`.
+- Daily per-user quota defaults (env-overridable): `standard=200`, `media=60`, `doc=20`, `agent=30`.
+- Heavy document/dubbing job creation routes use a separate stricter IP limiter (`HEAVY_JOB_IP_RATE_LIMIT_MAX=20/min`).
+- Pre-signed upload/download URLs returned by Document AI and Dubbing pass a dedicated validator (`validateSarvamSignedTransferUrl`) and **never** receive `SARVAM_API_KEY` or `Authorization` headers.
+
+### External Sarvam Console Setup Required
+1. Add `SARVAM_API_KEY` to server-side secrets (`.env` locally or Settings → Secrets).
+2. For **Voice Agents**, create an organization, workspace, and agent in Sarvam Console and set `SARVAM_VOICE_ORG_ID`, `SARVAM_VOICE_WORKSPACE_ID`, and `SARVAM_VOICE_AGENT_ID`.
+3. For **Managed Agents / CoWork**, provision a hosted agent in Sarvam Console and set `SARVAM_MANAGED_AGENT_ID`.
+
 ## Operational Notes
 
-- **Voice privacy:** Uploaded audio clips (max 10 MB, 30s recording cap) are processed in memory via `multer.memoryStorage()` and never persisted to disk or Firestore.
+- **Voice privacy:** Uploaded audio clips (max 10 MB, 30s recording cap) and Document AI uploads (max 20 MB) are processed in memory via `multer.memoryStorage()` and never persisted to disk or Firestore.
 - **Reminders:** Browser notifications work only while the TaskSaathi tab is open and notification permission is granted. The `reminders` collection tracks `scheduled` vs `delivered` status and is structured to support future Firebase Cloud Messaging delivery.
 - **Demo Mode:** Clicking **Try Demo Workspace** loads sample tasks locally in memory without cloud writes or fake AI responses.
+

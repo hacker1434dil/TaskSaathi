@@ -1,12 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { CalendarCheck2, Check, Coffee, Loader2, Plus, RefreshCw } from 'lucide-react';
-import type { DailyPlanItem, PlanSlot, SupportedLanguageCode } from '../types';
+import type { DailyPlanItem, PlanSlot, SupportedLanguageCode, TaskItem } from '../types';
 import { generateDailyPlan } from '../lib/api';
 import { formatTimeLabel, todayDateKey } from '../lib/dates';
 import { sanitizeSlots } from '../lib/validation';
 import { recalculateSlotDuration, validateSchedule } from '../lib/planner';
+import { buildReplanPromptFromTasks, buildWeeklyHorizon } from '../lib/missions';
 
 interface PlannerViewProps {
+  tasks?: TaskItem[];
+  prefillNonce?: number;
   language: SupportedLanguageCode;
   sarvamConfigured: boolean;
   isDemoMode: boolean;
@@ -30,6 +33,8 @@ interface PlannerViewProps {
 }
 
 export function PlannerView({
+  tasks = [],
+  prefillNonce = 0,
   language,
   sarvamConfigured,
   isDemoMode,
@@ -69,6 +74,31 @@ export function PlannerView({
     if (!draftPlan) return null;
     return validateSchedule(draftPlan.slots, availableStart, availableEnd);
   }, [draftPlan, availableStart, availableEnd]);
+
+  const weeklyHorizon = useMemo(() => buildWeeklyHorizon(tasks, 0, 7), [tasks]);
+
+  const handleImportPending = () => {
+    const prompt = buildReplanPromptFromTasks(tasks, targetDate);
+    if (!prompt.naturalLanguageInput.trim()) {
+      onToast('info', 'No pending missions to import yet. Add tasks on your Mission Board first.');
+      return;
+    }
+    setNaturalInput(prompt.naturalLanguageInput);
+    setDeadlines(prompt.deadlines);
+    setPriorityNotes(prompt.priorityNotes);
+    onToast('success', 'Imported active missions into Plan Studio. Adjust hours and generate your plan.');
+  };
+
+  useEffect(() => {
+    if (prefillNonce > 0) {
+      const prompt = buildReplanPromptFromTasks(tasks, targetDate);
+      if (prompt.naturalLanguageInput.trim()) {
+        setNaturalInput(prompt.naturalLanguageInput);
+        setDeadlines(prompt.deadlines);
+        setPriorityNotes(prompt.priorityNotes);
+      }
+    }
+  }, [prefillNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleGenerate = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -189,14 +219,73 @@ export function PlannerView({
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-          AI Daily Planner
-        </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-          Describe your day naturally. Nothing is saved until you review and approve the schedule.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <p className="text-xs font-medium text-violet-700 dark:text-violet-400">
+            Prioritize &rarr; Plan &rarr; Execute
+          </p>
+          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white mt-0.5">
+            Plan Studio
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+            Turn active missions or natural language into a conflict-free daily schedule. Nothing is saved until you approve.
+          </p>
+        </div>
+        {tasks.some((t) => t.status === 'pending') && (
+          <button
+            type="button"
+            onClick={handleImportPending}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-violet-300 dark:border-violet-800 text-violet-800 dark:text-violet-300 hover:bg-violet-50 dark:hover:bg-violet-950/40 text-xs font-semibold whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Import pending missions
+          </button>
+        )}
       </div>
+
+      {/* 7-Day Mission Horizon */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
+        <div className="flex items-baseline justify-between gap-2 mb-3">
+          <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+            7-day mission horizon
+          </h2>
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            Select a day to target your schedule
+          </span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+          {weeklyHorizon.map((day) => {
+            const selected = targetDate === day.dateKey;
+            return (
+              <button
+                key={day.dateKey}
+                type="button"
+                onClick={() => setTargetDate(day.dateKey)}
+                className={`text-left p-3 rounded-xl border transition-colors ${
+                  selected
+                    ? 'border-violet-600 bg-violet-50/70 dark:bg-violet-950/40'
+                    : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                }`}
+              >
+                <div className="flex items-baseline justify-between gap-1">
+                  <span className={`text-xs font-semibold ${day.isToday ? 'text-violet-700 dark:text-violet-400' : 'text-slate-700 dark:text-slate-300'}`}>
+                    {day.isToday ? 'Today' : day.weekday}
+                  </span>
+                  <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    {day.dayNum}
+                  </span>
+                </div>
+                <p className="font-mono text-xs text-slate-900 dark:text-slate-100 tabular-nums mt-2">
+                  {day.tasks.length} {day.tasks.length === 1 ? 'task' : 'tasks'}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  {day.totalMinutes > 0 ? `~${day.totalMinutes}m planned` : 'Open day'}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </section>
 
       {!sarvamConfigured && (
         <div className="px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs text-amber-900 dark:text-amber-200">

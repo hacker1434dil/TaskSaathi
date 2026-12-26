@@ -328,4 +328,27 @@ test('server outbound requests use only validated Sarvam endpoints and app avoid
   );
 });
 
+test('modular server/sarvam files avoid Gemini, VITE_ secret prefixes, deprecated Doc AI paths, and raw key logging', () => {
+  const sarvamDir = path.resolve('server/sarvam');
+  const entries = fs.readdirSync(sarvamDir, { recursive: true }) as string[];
+  const tsFiles = entries.filter((rel) => {
+    const full = path.resolve(sarvamDir, rel);
+    return fs.statSync(full).isFile() && rel.endsWith('.ts');
+  });
+  assert.ok(tsFiles.length >= 10, 'Expected modular server/sarvam service and core files');
 
+  for (const rel of tsFiles) {
+    const content = fs.readFileSync(path.resolve(sarvamDir, rel), 'utf-8');
+    assert.ok(!content.includes('GEMINI_API_KEY'), `Unexpected GEMINI_API_KEY in server/sarvam/${rel}`);
+    assert.ok(!content.includes('@google/genai'), `Unexpected @google/genai in server/sarvam/${rel}`);
+    assert.ok(!content.includes('VITE_SARVAM'), `Unexpected VITE_SARVAM prefix in server/sarvam/${rel}`);
+    assert.ok(
+      !content.includes('/doc-digitization/job/v1'),
+      `Deprecated Doc AI endpoint found in server/sarvam/${rel}`
+    );
+    assert.ok(
+      !/console\.(log|error|warn)\([^)]*apiKey/.test(content),
+      `Potential API key logging found in server/sarvam/${rel}`
+    );
+  }
+});

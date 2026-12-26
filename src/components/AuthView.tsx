@@ -30,17 +30,21 @@ export function AuthView({ onSignInGoogle, onTryDemo, signingIn, authError }: Au
       <main className="flex-1 w-full max-w-6xl mx-auto px-6 py-8 lg:py-12 grid lg:grid-cols-12 gap-10 items-stretch">
         <section className="lg:col-span-6 flex flex-col justify-center">
           <p className="text-sm font-medium text-violet-700 dark:text-violet-400 mb-3">
-            Small steps. Real progress.
+            Your Multilingual AI Mission Assistant
           </p>
           <h1
-            className="font-display text-4xl sm:text-5xl font-bold tracking-tight text-slate-900 dark:text-white leading-[1.1] mb-5"
+            className="font-display text-4xl sm:text-5xl font-bold tracking-tight text-slate-900 dark:text-white leading-[1.08] mb-5"
             style={{ textWrap: 'balance' }}
           >
-            Your calm daily workspace for tasks, plans, and deep focus.
+            From voice, documents and ideas to a completed daily plan.
           </h1>
-          <p className="text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl mb-8">
-            Turn scattered to-dos into realistic schedules, break overwhelming work into actionable steps,
-            capture tasks by voice, and stay steady with focused Pomodoro sessions.
+          <p className="text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl mb-7">
+            Turn lecture notes, syllabuses, assignment briefs, timetables, and voice notes into prioritized
+            missions, realistic schedules, and calm focus blocks — built for Indian students and young professionals.
+          </p>
+
+          <p className="text-[11px] font-medium tracking-wide text-slate-500 dark:text-slate-400 uppercase mb-7">
+            Capture &rarr; Understand &rarr; Prioritize &rarr; Plan &rarr; Execute &rarr; Review
           </p>
 
           <div className="flex flex-wrap items-center gap-3 mb-6">
@@ -63,7 +67,7 @@ export function AuthView({ onSignInGoogle, onTryDemo, signingIn, authError }: Au
               onClick={onTryDemo}
               className="inline-flex items-center justify-center px-5 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-medium transition-colors whitespace-nowrap"
             >
-              Try Demo Workspace
+              Explore Demo Mission Control
             </button>
           </div>
 
@@ -74,62 +78,62 @@ export function AuthView({ onSignInGoogle, onTryDemo, signingIn, authError }: Au
           )}
 
           <p className="text-xs text-slate-500 dark:text-slate-500">
-            Demo mode previews sample tasks locally without saving to the cloud. Sign in with Google to sync
-            your tasks, plans, and focus history securely.
+            Demo mode previews sample missions locally without cloud writes. Sign in with Google to sync your
+            missions, plans, focus history, and Sarvam AI workflows securely.
           </p>
 
-          <div className="mt-10 pt-8 border-t border-slate-200 dark:border-slate-800 grid sm:grid-cols-2 gap-4 text-sm">
+          <div className="mt-10 pt-8 border-t border-slate-200 dark:border-slate-800 grid sm:grid-cols-2 gap-5 text-sm">
             <div className="flex items-start gap-3">
-              <CalendarCheck2 className="w-4 h-4 text-violet-700 dark:text-violet-400 mt-0.5 shrink-0" />
+              <Mic className="w-4 h-4 text-violet-700 dark:text-violet-400 mt-0.5 shrink-0" />
               <div>
-                <div className="font-medium text-slate-900 dark:text-slate-100">Realistic AI schedules</div>
-                <div className="text-slate-500 dark:text-slate-400 text-xs">Fits cleanly inside your available hours</div>
+                <div className="font-medium text-slate-900 dark:text-slate-100">Capture Inbox</div>
+                <div className="text-slate-500 dark:text-slate-400 text-xs">Voice notes, syllabuses, and assignment text</div>
               </div>
             </div>
             <div className="flex items-start gap-3">
               <CheckSquare className="w-4 h-4 text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" />
               <div>
-                <div className="font-medium text-slate-900 dark:text-slate-100">Actionable breakdowns</div>
-                <div className="text-slate-500 dark:text-slate-400 text-xs">Turn big tasks into 3 to 8 clear steps</div>
+                <div className="font-medium text-slate-900 dark:text-slate-100">Mission Board</div>
+                <div className="text-slate-500 dark:text-slate-400 text-xs">Move work from Captured through Completed</div>
               </div>
             </div>
             <div className="flex items-start gap-3">
-              <Timer className="w-4 h-4 text-violet-700 dark:text-violet-400 mt-0.5 shrink-0" />
+              <CalendarCheck2 className="w-4 h-4 text-violet-700 dark:text-violet-400 mt-0.5 shrink-0" />
               <div>
-                <div className="font-medium text-slate-900 dark:text-slate-100">Pomodoro focus timer</div>
-                <div className="text-slate-500 dark:text-slate-400 text-xs">Accurate clock tracking with history</div>
+                <div className="font-medium text-slate-900 dark:text-slate-100">Plan Studio</div>
+                <div className="text-slate-500 dark:text-slate-400 text-xs">Realistic daily blocks &amp; 7-day horizon</div>
               </div>
             </div>
             <div className="flex items-start gap-3">
-              <Mic className="w-4 h-4 text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" />
+              <Timer className="w-4 h-4 text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" />
               <div>
-                <div className="font-medium text-slate-900 dark:text-slate-100">Multilingual voice</div>
-                <div className="text-slate-500 dark:text-slate-400 text-xs">Indian languages via Sarvam AI</div>
+                <div className="font-medium text-slate-900 dark:text-slate-100">Focus &amp; Recap Studio</div>
+                <div className="text-slate-500 dark:text-slate-400 text-xs">Deep work timer with spoken briefings</div>
               </div>
             </div>
           </div>
         </section>
 
         <section className="lg:col-span-6 flex items-stretch">
-          <div className="relative w-full rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900 min-h-[320px] lg:min-h-[480px]">
+          <div className="relative w-full rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-[#0B1224] min-h-[320px] lg:min-h-[480px]">
             {!imgFailed ? (
               <img
                 src="/src/assets/images/tasksaathi_workspace_hero_1798205202969.jpg"
-                alt="Minimalist calm study desk at morning daylight"
+                alt="Calm deep navy and violet study workspace"
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
-                className="w-full h-full object-cover"
+                className="w-full h-full object-cover opacity-90"
               />
             ) : (
-              <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-slate-200 p-8">
+              <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#0B1224] via-violet-950 to-[#0B1224] text-slate-200 p-8">
                 <Compass className="w-12 h-12 mb-3 text-violet-300" />
-                <span className="font-display text-lg font-medium">TaskSaathi Workspace</span>
+                <span className="font-display text-lg font-medium">TaskSaathi Mission Control</span>
               </div>
             )}
-            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/85 via-slate-950/45 to-transparent p-6 sm:p-8 text-white">
-              <p className="text-xs text-slate-200 mb-1">Daily rhythm</p>
+            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0B1224]/95 via-[#0B1224]/60 to-transparent p-6 sm:p-8 text-white">
+              <p className="text-xs text-violet-200 mb-1.5">Built for multilingual workflows</p>
               <p className="font-display text-lg sm:text-xl font-semibold leading-snug max-w-md">
-                Plan realistically, start with one small action, and finish the day with clarity.
+                Speak in Hindi, Tamil, Bengali, English, or code-mix — TaskSaathi turns rough inputs into a calm daily mission.
               </p>
             </div>
           </div>

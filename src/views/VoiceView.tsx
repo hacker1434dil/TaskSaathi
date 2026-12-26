@@ -64,6 +64,9 @@ export function VoiceView({
   const [detectedLanguage, setDetectedLanguage] = useState<string | null>(null);
   const [interpretation, setInterpretation] = useState<VoiceInterpretation | null>(null);
   const [ttsText, setTtsText] = useState('');
+  const [conversation, setConversation] = useState<
+    Array<{ id: string; role: 'user' | 'saathi'; text: string; intent?: string }>
+  >([]);
   const [error, setError] = useState('');
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -157,6 +160,16 @@ export function VoiceView({
       });
       setInterpretation(res);
       setTtsText(res.spokenReply);
+      setConversation((prev) => [
+        ...prev.slice(-14),
+        { id: `u-${Date.now()}`, role: 'user', text: clean },
+        {
+          id: `a-${Date.now() + 1}`,
+          role: 'saathi',
+          text: res.spokenReply,
+          intent: res.intent,
+        },
+      ]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not interpret that command.');
     } finally {
@@ -274,13 +287,50 @@ export function VoiceView({
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-          Voice Assistant
+        <p className="text-xs font-medium text-violet-700 dark:text-violet-400">
+          Multilingual Conversational Assistant
+        </p>
+        <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white mt-0.5">
+          Talk to Saathi
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-          Speak in English or Indian languages (up to 30 seconds). Audio is processed in memory and not stored.
+          Speak in English, Hindi, or Indian regional languages (up to 30 seconds). Audio is processed in memory and not stored.
         </p>
       </div>
+
+      {conversation.length > 0 && (
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+              Conversation thread
+            </h2>
+            <button
+              type="button"
+              onClick={() => setConversation([])}
+              className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white"
+            >
+              Clear thread
+            </button>
+          </div>
+          <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
+            {conversation.map((turn) => (
+              <div
+                key={turn.id}
+                className={`text-sm px-3.5 py-2.5 rounded-xl ${
+                  turn.role === 'user'
+                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 ml-8'
+                    : 'bg-violet-50 dark:bg-violet-950/40 text-slate-900 dark:text-slate-100 mr-8'
+                }`}
+              >
+                <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-0.5">
+                  {turn.role === 'user' ? 'You' : 'Saathi'}
+                </span>
+                <p className="leading-relaxed">{turn.text}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {!sarvamConfigured && (
         <div className="px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs text-amber-900 dark:text-amber-200">

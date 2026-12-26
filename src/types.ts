@@ -1,9 +1,10 @@
 export type NavTab =
   | 'dashboard'
+  | 'capture'
   | 'tasks'
   | 'planner'
-  | 'focus'
   | 'voice'
+  | 'focus'
   | 'insights'
   | 'settings';
 
@@ -12,6 +13,23 @@ export type TaskStatus = 'pending' | 'completed';
 export type TaskCategory = 'Study' | 'Work' | 'Personal' | 'Health' | 'Other';
 export type ReminderStatus = 'none' | 'scheduled' | 'delivered';
 export type FocusModeType = 'focus' | 'short_break' | 'long_break';
+
+export type MissionStage =
+  | 'captured'
+  | 'reviewed'
+  | 'planned'
+  | 'in_progress'
+  | 'completed';
+
+export type CaptureSourceType =
+  | 'voice'
+  | 'pdf'
+  | 'notes'
+  | 'syllabus'
+  | 'assignment'
+  | 'timetable'
+  | 'project'
+  | 'text';
 
 export type SupportedLanguageCode =
   | 'en-IN'
@@ -227,3 +245,52 @@ export interface VoiceInterpretation {
   targetTaskId?: string | null;
   targetTaskTitle?: string | null;
 }
+
+export interface TaskMissionMeta {
+  stage: MissionStage;
+  aiReason: string;
+  sourceLabel: string;
+  sourceType: CaptureSourceType | null;
+  plannedStart?: string;
+  plannedEnd?: string;
+  updatedAt: string;
+}
+
+export interface ExtractedMissionCandidate {
+  id: string;
+  title: string;
+  description: string;
+  priority: TaskPriority;
+  category: TaskCategory;
+  dueDate: string;
+  dueTime: string;
+  estimatedMinutes: number;
+  aiReason: string;
+  subtasks: string[];
+  suggestedStage: 'captured' | 'reviewed';
+  approved?: boolean;
+}
+
+export interface CaptureItem {
+  id: string;
+  title: string;
+  sourceType: CaptureSourceType;
+  sourceLabel: string;
+  rawText: string;
+  summary: string;
+  status: 'unprocessed' | 'extracted' | 'archived';
+  candidates: ExtractedMissionCandidate[];
+  createdAt: string;
+  isDemo?: boolean;
+}
+
+export interface MissionBriefingResponse {
+  headline: string;
+  briefing: string;
+  focusTip: string;
+  topThree: Array<{
+    taskId: string;
+    reason: string;
+  }>;
+}
+
