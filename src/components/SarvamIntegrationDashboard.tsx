@@ -51,6 +51,28 @@ function formatTimestamp(iso: string | null): string {
   }
 }
 
+function formatErrorCategoryLabel(category: string): string {
+  switch (category) {
+    case 'auth_failed':
+      return 'Invalid credentials';
+    case 'insufficient_credits':
+      return 'Insufficient credits or quota';
+    case 'rate_limited':
+      return 'Rate limit / quota reached';
+    case 'timeout':
+      return 'Temporary upstream timeout';
+    case 'network_error':
+    case 'upstream_unavailable':
+      return 'Temporary upstream failure';
+    case 'invalid_request':
+      return 'Invalid request';
+    case 'invalid_response':
+      return 'Unexpected upstream response';
+    default:
+      return category;
+  }
+}
+
 export function SarvamIntegrationDashboard({
   isAuthenticated,
   onToast,
@@ -405,8 +427,8 @@ export function SarvamIntegrationDashboard({
                           )}
                           {product.lastErrorCategory !== 'none' &&
                             product.lastErrorCategory !== 'not_configured' && (
-                              <p className="text-[11px] font-mono text-red-600 dark:text-red-400 mt-1">
-                                Error: {product.lastErrorCategory}
+                              <p className="text-[11px] font-medium text-red-600 dark:text-red-400 mt-1 whitespace-normal max-w-[180px]">
+                                {formatErrorCategoryLabel(product.lastErrorCategory)}
                               </p>
                             )}
                           {note && (

@@ -1,3 +1,4 @@
+import { getMissingEnvVars } from './env.ts';
 import { SARVAM_PRODUCT_REGISTRY } from './registry.ts';
 import type {
   SarvamConfigState,
@@ -5,6 +6,8 @@ import type {
   SarvamProductHealth,
   SarvamProductId,
 } from './types.ts';
+
+export { getMissingEnvVars };
 
 interface VerificationState {
   lastVerifiedAt: string | null;
@@ -33,16 +36,6 @@ export function recordVerificationError(
 
 export function resetHealthStoreForTests(): void {
   verificationStore.clear();
-}
-
-export function getMissingEnvVars(requirements: ReadonlyArray<string>): string[] {
-  const missing: string[] = [];
-  for (const name of requirements) {
-    if (!process.env[name]?.trim()) {
-      missing.push(name);
-    }
-  }
-  return missing;
 }
 
 /**

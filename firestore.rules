@@ -166,11 +166,26 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Validates EVERY step index from 0 to 11 (Firestore Rules has no loop syntax).
+    function isValidStepItem(step) {
+      return step is string && step.size() >= 1 && step.size() <= 240;
+    }
+
     function isValidStepList(steps) {
       return steps is list
         && steps.size() <= 12
-        && (steps.size() <= 0 || (steps[0] is string && steps[0].size() >= 1 && steps[0].size() <= 240))
-        && (steps.size() <= 1 || (steps[steps.size() - 1] is string && steps[steps.size() - 1].size() >= 1 && steps[steps.size() - 1].size() <= 240));
+        && (steps.size() <= 0 || isValidStepItem(steps[0]))
+        && (steps.size() <= 1 || isValidStepItem(steps[1]))
+        && (steps.size() <= 2 || isValidStepItem(steps[2]))
+        && (steps.size() <= 3 || isValidStepItem(steps[3]))
+        && (steps.size() <= 4 || isValidStepItem(steps[4]))
+        && (steps.size() <= 5 || isValidStepItem(steps[5]))
+        && (steps.size() <= 6 || isValidStepItem(steps[6]))
+        && (steps.size() <= 7 || isValidStepItem(steps[7]))
+        && (steps.size() <= 8 || isValidStepItem(steps[8]))
+        && (steps.size() <= 9 || isValidStepItem(steps[9]))
+        && (steps.size() <= 10 || isValidStepItem(steps[10]))
+        && (steps.size() <= 11 || isValidStepItem(steps[11]));
     }
 
     function isValidSlotItem(slot) {
@@ -189,15 +204,39 @@ service cloud.firestore {
         && isValidStepList(slot.steps);
     }
 
-    // Firestore Rules does not support looping over nested arrays (30 slots x 12 steps exceeds
-    // the 1,000-expression runtime cap). Bounds and boundary slots are enforced here; see
-    // security_spec.md for the recommended /dailyPlans/{planId}/slots/{slotId} subcollection migration.
+    // Legacy embedded slots guard: new plans store slots in /dailyPlans/{planId}/slots/{slotId}
+    // with slots == [] on the parent doc so every single slot and every step index (0..11)
+    // is exhaustively validated within Firestore Rules' expression budget.
     function isValidSlotList(list) {
       return list is list
         && list.size() <= 30
         && (list.size() <= 0 || isValidSlotItem(list[0]))
         && (list.size() <= 1 || isValidSlotItem(list[1]))
         && (list.size() <= 2 || isValidSlotItem(list[list.size() - 1]));
+    }
+
+    // Exhaustive validator for /dailyPlans/{planId}/slots/{slotId} subcollection documents.
+    function isValidSlotDoc(data, planId) {
+      return data.keys().hasAll([
+          'ownerId', 'planId', 'title', 'type', 'priority', 'estimatedMinutes',
+          'scheduledStart', 'scheduledEnd', 'steps', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'planId', 'title', 'type', 'priority', 'estimatedMinutes',
+          'scheduledStart', 'scheduledEnd', 'steps', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.planId is string && data.planId == planId && isValidId(data.planId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.type in ['task', 'break']
+        && data.priority in ['high', 'medium', 'low']
+        && data.estimatedMinutes is number && data.estimatedMinutes >= 1 && data.estimatedMinutes <= 600
+        && isValidStrictTime(data.scheduledStart)
+        && isValidStrictTime(data.scheduledEnd)
+        && data.scheduledEnd > data.scheduledStart
+        && isValidStepList(data.steps)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidDailyPlan(data) {
@@ -262,11 +301,39 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Validates EVERY topic index from 0 to 24 (Firestore Rules has no loop syntax).
+    function isValidTopicItem(topic) {
+      return topic is string && topic.size() >= 1 && topic.size() <= 120;
+    }
+
     function isValidTopicList(topics) {
       return topics is list
         && topics.size() <= 25
-        && (topics.size() <= 0 || (topics[0] is string && topics[0].size() >= 1 && topics[0].size() <= 120))
-        && (topics.size() <= 1 || (topics[topics.size() - 1] is string && topics[topics.size() - 1].size() >= 1 && topics[topics.size() - 1].size() <= 120));
+        && (topics.size() <= 0 || isValidTopicItem(topics[0]))
+        && (topics.size() <= 1 || isValidTopicItem(topics[1]))
+        && (topics.size() <= 2 || isValidTopicItem(topics[2]))
+        && (topics.size() <= 3 || isValidTopicItem(topics[3]))
+        && (topics.size() <= 4 || isValidTopicItem(topics[4]))
+        && (topics.size() <= 5 || isValidTopicItem(topics[5]))
+        && (topics.size() <= 6 || isValidTopicItem(topics[6]))
+        && (topics.size() <= 7 || isValidTopicItem(topics[7]))
+        && (topics.size() <= 8 || isValidTopicItem(topics[8]))
+        && (topics.size() <= 9 || isValidTopicItem(topics[9]))
+        && (topics.size() <= 10 || isValidTopicItem(topics[10]))
+        && (topics.size() <= 11 || isValidTopicItem(topics[11]))
+        && (topics.size() <= 12 || isValidTopicItem(topics[12]))
+        && (topics.size() <= 13 || isValidTopicItem(topics[13]))
+        && (topics.size() <= 14 || isValidTopicItem(topics[14]))
+        && (topics.size() <= 15 || isValidTopicItem(topics[15]))
+        && (topics.size() <= 16 || isValidTopicItem(topics[16]))
+        && (topics.size() <= 17 || isValidTopicItem(topics[17]))
+        && (topics.size() <= 18 || isValidTopicItem(topics[18]))
+        && (topics.size() <= 19 || isValidTopicItem(topics[19]))
+        && (topics.size() <= 20 || isValidTopicItem(topics[20]))
+        && (topics.size() <= 21 || isValidTopicItem(topics[21]))
+        && (topics.size() <= 22 || isValidTopicItem(topics[22]))
+        && (topics.size() <= 23 || isValidTopicItem(topics[23]))
+        && (topics.size() <= 24 || isValidTopicItem(topics[24]));
     }
 
     function isValidDocumentSource(data) {
@@ -488,13 +555,14 @@ service cloud.firestore {
       allow delete: if isValidId(taskId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
     }
 
-    // Daily plans collection
+    // Daily plans collection (new plans store slots in the /slots subcollection below)
     match /dailyPlans/{planId} {
       allow get: if isValidId(planId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
       allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
       allow create: if isValidId(planId)
         && isVerifiedUser()
         && isValidDailyPlan(incoming())
+        && incoming().slots.size() == 0
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(planId)
@@ -504,10 +572,38 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && (incoming().slots.size() == 0 || incoming().slots == existing().slots)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'planTitle', 'summary', 'slots', 'accepted', 'updatedAt'
         ]);
       allow delete: if isValidId(planId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+
+      // Owner-isolated daily plan slots subcollection (every slot & step index 0..11 validated)
+      match /slots/{slotId} {
+        allow get: if isValidId(planId) && isValidId(slotId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+        allow list: if isValidId(planId) && isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(planId)
+          && isValidId(slotId)
+          && isVerifiedUser()
+          && isValidSlotDoc(incoming(), planId)
+          && getAfter(/databases/$(database)/documents/dailyPlans/$(planId)).data.ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(planId)
+          && isValidId(slotId)
+          && isVerifiedUser()
+          && isValidSlotDoc(incoming(), planId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().planId == existing().planId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'type', 'priority', 'estimatedMinutes',
+            'scheduledStart', 'scheduledEnd', 'steps', 'updatedAt'
+          ]);
+        allow delete: if isValidId(planId) && isValidId(slotId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+      }
     }
 
     // Focus sessions (append-only log, deletable by owner)

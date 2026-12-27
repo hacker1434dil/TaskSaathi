@@ -472,6 +472,11 @@ export interface AgentToolResult {
 export interface VoiceAgentStatus {
   ready: boolean;
   setupRequired: boolean;
+  featureEnabled: boolean;
+  featureDisabledReason: string | null;
+  securityAdvisory: string;
+  maxSessionDurationSec: number;
+  allowedSampleRates: number[];
   orgConfigured: boolean;
   workspaceConfigured: boolean;
   agentIdConfigured: boolean;

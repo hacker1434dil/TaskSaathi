@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { SarvamApiError } from '../httpClient.ts';
+import { fileStateStore } from '../stateStore.ts';
 import type {
   AgentProposalKind,
   AgentProposalRecord,
@@ -80,20 +81,53 @@ export const SAFE_AGENT_TOOL_NAMES: ReadonlyArray<SafeAgentToolName> = Object.fr
   'getProgressSummary',
 ]);
 
-// Bounded in-memory proposal store per authenticated UID (TTL 30 minutes).
+// Restart-safe persisted proposal store per authenticated UID (TTL 30 minutes).
 // Proposals NEVER mutate Firestore directly; the authenticated client executes
 // approved proposals via Firestore SDK under firestore.rules.
+// Note: Survives single-instance process restarts; multi-instance Cloud Run scaling
+// requires a shared store (Redis or IAM-backed Firestore on Blaze tier).
+const PROPOSALS_STORE_NAME = 'agent-proposals';
 const PROPOSAL_TTL_MS = 30 * 60 * 1000;
 const MAX_PROPOSALS_PER_USER = 50;
 const proposalStore = new Map<string, AgentProposalRecord>();
 
+function hydrateProposalStore(): void {
+  proposalStore.clear();
+  const saved = fileStateStore.readJson<AgentProposalRecord[]>(PROPOSALS_STORE_NAME);
+  if (!Array.isArray(saved)) return;
+  const nowMs = Date.now();
+  for (const record of saved) {
+    if (
+      record &&
+      typeof record.id === 'string' &&
+      typeof record.ownerId === 'string' &&
+      typeof record.expiresAt === 'string' &&
+      Date.parse(record.expiresAt) > nowMs
+    ) {
+      proposalStore.set(record.id, record);
+    }
+  }
+}
+
+function persistProposalStore(): void {
+  fileStateStore.writeJson<AgentProposalRecord[]>(
+    PROPOSALS_STORE_NAME,
+    Array.from(proposalStore.values())
+  );
+}
+
+hydrateProposalStore();
+
 function pruneExpiredProposals(nowMs = Date.now()): void {
+  let removed = false;
   for (const [id, record] of proposalStore.entries()) {
     if (Date.parse(record.expiresAt) <= nowMs) {
       record.status = 'expired';
       proposalStore.delete(id);
+      removed = true;
     }
   }
+  if (removed) persistProposalStore();
 }
 
 function storeProposal(params: {
@@ -129,6 +163,7 @@ function storeProposal(params: {
     payload: params.payload,
   };
   proposalStore.set(record.id, record);
+  persistProposalStore();
   return record;
 }
 
@@ -162,7 +197,17 @@ export function resolveUserProposal(params: {
   }
   existing.status = params.decision === 'approve' ? 'approved' : 'rejected';
   existing.resolvedAt = new Date().toISOString();
+  persistProposalStore();
   return { ...existing };
+}
+
+export function reloadProposalStoreFromDisk(): void {
+  hydrateProposalStore();
+}
+
+export function resetProposalStoreForTests(): void {
+  proposalStore.clear();
+  fileStateStore.delete(PROPOSALS_STORE_NAME);
 }
 
 /**

@@ -15,23 +15,27 @@ import {
   X,
 } from 'lucide-react';
 import {
-  BrowserAudioInterface,
-  ConversationAgent,
-  InteractionType,
-  type InteractionConfig,
-  type ServerEventBase,
-  type ServerTextChunkMsg,
-  type ServerTextMsgType,
-  type ServerTranscriptMsg,
-} from '@sarvam/voice-agents-sdk/browser';
-import {
   buildAgentContextSnapshot,
   executeAgentTool,
   fetchAgentProposals,
   fetchVoiceAgentStatus,
   fetchVoiceRuntimeAuthHeaders,
+  notifyVoiceAgentSessionEnded,
   resolveAgentProposal,
 } from '../lib/agentApi';
+import {
+  buildValidatedVoiceSessionConfig,
+  isVoiceAgentsLiveEnabled,
+  loadVoiceAgentSdk,
+  VOICE_AGENTS_SECURITY_ADVISORY,
+  VOICE_MAX_TRANSCRIPT_TURNS,
+  VOICE_SESSION_CONNECT_TIMEOUT_SEC,
+  VOICE_SESSION_MAX_DURATION_MS,
+  type ServerEventBase,
+  type ServerTextChunkMsg,
+  type ServerTextMsgType,
+  type ServerTranscriptMsg,
+} from '../lib/voiceAgentSdk';
 import { todayDateKey } from '../lib/dates';
 import type {
   AgentProposal,
@@ -46,21 +50,9 @@ import type {
   VoiceAgentStatus,
 } from '../types';
 
-type VoiceLanguageName = NonNullable<InteractionConfig['initial_language_name']>;
-
-const LANG_TO_SARVAM_NAME: Record<SupportedLanguageCode, VoiceLanguageName> = {
-  'en-IN': 'English' as VoiceLanguageName,
-  'hi-IN': 'Hindi' as VoiceLanguageName,
-  'bn-IN': 'Bengali' as VoiceLanguageName,
-  'gu-IN': 'Gujarati' as VoiceLanguageName,
-  'kn-IN': 'Kannada' as VoiceLanguageName,
-  'ml-IN': 'Malayalam' as VoiceLanguageName,
-  'mr-IN': 'Marathi' as VoiceLanguageName,
-  'od-IN': 'Odia' as VoiceLanguageName,
-  'pa-IN': 'Punjabi' as VoiceLanguageName,
-  'ta-IN': 'Tamil' as VoiceLanguageName,
-  'te-IN': 'Telugu' as VoiceLanguageName,
-};
+type ActiveVoiceAgentInstance = InstanceType<
+  Awaited<ReturnType<typeof loadVoiceAgentSdk>>['ConversationAgent']
+>;
 
 const QUICK_PROMPTS = [
   'Help me organize tomorrow.',
@@ -126,8 +118,11 @@ export function TalkModePanel({
   const [docSearchQuery, setDocSearchQuery] = useState('');
   const [resolvingId, setResolvingId] = useState<string | null>(null);
 
-  const agentRef = useRef<ConversationAgent | null>(null);
+  const agentRef = useRef<ActiveVoiceAgentInstance | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
+  const isStartingRef = useRef(false);
+  const maxDurationTimerRef = useRef<number | null>(null);
+  const sessionTurnsRef = useRef(0);
 
   const contextSnapshot = useMemo(
     () =>
@@ -175,53 +170,81 @@ export function TalkModePanel({
     void loadStatusAndProposals();
   }, [loadStatusAndProposals]);
 
+  const clearMaxDurationTimer = useCallback(() => {
+    if (maxDurationTimerRef.current !== null) {
+      window.clearTimeout(maxDurationTimerRef.current);
+      maxDurationTimerRef.current = null;
+    }
+  }, []);
+
+  const stopSession = useCallback(
+    async (reason = 'Ended by user') => {
+      clearMaxDurationTimer();
+      const current = agentRef.current;
+      const hadActiveSession = Boolean(current || activeSessionIdRef.current);
+      agentRef.current = null;
+      if (current) {
+        try {
+          await current.stop();
+        } catch {
+          // Ignore teardown errors
+        }
+      }
+      if (hadActiveSession && !isDemoMode) {
+        void notifyVoiceAgentSessionEnded();
+      }
+      sessionTurnsRef.current = 0;
+      setAudioLevel(0);
+      setMuted(false);
+      setConnState('disconnected');
+      if (activeSessionIdRef.current) {
+        const id = activeSessionIdRef.current;
+        activeSessionIdRef.current = null;
+        setSessions((prev) =>
+          prev.map((s) => (s.id === id ? { ...s, status: reason } : s))
+        );
+      }
+    },
+    [clearMaxDurationTimer, isDemoMode]
+  );
+
   useEffect(() => {
     return () => {
+      clearMaxDurationTimer();
       const current = agentRef.current;
       agentRef.current = null;
       if (current) {
         void current.stop().catch(() => {});
+        if (!isDemoMode) {
+          void notifyVoiceAgentSessionEnded();
+        }
       }
     };
-  }, []);
-
-  const stopSession = useCallback(async (reason = 'Ended by user') => {
-    const current = agentRef.current;
-    agentRef.current = null;
-    if (current) {
-      try {
-        await current.stop();
-      } catch {
-        // Ignore teardown errors
-      }
-    }
-    setAudioLevel(0);
-    setMuted(false);
-    setConnState('disconnected');
-    if (activeSessionIdRef.current) {
-      const id = activeSessionIdRef.current;
-      activeSessionIdRef.current = null;
-      setSessions((prev) =>
-        prev.map((s) => (s.id === id ? { ...s, status: reason } : s))
-      );
-    }
-  }, []);
+  }, [clearMaxDurationTimer, isDemoMode]);
 
   const startLiveVoiceSession = useCallback(async () => {
     if (isDemoMode) {
       onToast('info', 'Sign in with Google to start a live Voice Agent session.');
       return;
     }
-    if (!agentStatus?.ready || !agentStatus.orgId || !agentStatus.workspaceId || !agentStatus.appId) {
+    if (isStartingRef.current || agentRef.current) {
+      onToast('info', 'A live voice session is already starting or active.');
+      return;
+    }
+    if (!agentStatus?.featureEnabled) {
+      setConnError(
+        agentStatus?.featureDisabledReason ||
+          `Live Voice Agents are disabled (${VOICE_AGENTS_SECURITY_ADVISORY}).`
+      );
+      return;
+    }
+    if (!isVoiceAgentsLiveEnabled(agentStatus) || !agentStatus.orgId || !agentStatus.workspaceId || !agentStatus.appId) {
       setConnError('Voice Agent setup is required on the server before connecting.');
       return;
     }
 
-    // Always tear down previous instance and construct a fresh ConversationAgent
-    if (agentRef.current) {
-      await stopSession('Replaced by new session');
-    }
-
+    isStartingRef.current = true;
+    sessionTurnsRef.current = 0;
     setConnError('');
     setConnState('connecting');
     const newSessionId = `live_${Date.now()}`;
@@ -239,37 +262,39 @@ export function TalkModePanel({
 
     try {
       const authHeaders = await fetchVoiceRuntimeAuthHeaders();
+      const sdk = await loadVoiceAgentSdk();
       const pendingCount = tasks.filter((t) => t.status === 'pending').length;
       const overdueCount = tasks.filter(
         (t) => t.status === 'pending' && t.dueDate && t.dueDate < todayDateKey()
       ).length;
 
-      const audioInterface = new BrowserAudioInterface();
-      const agent = new ConversationAgent({
+      const validated = buildValidatedVoiceSessionConfig({
+        userIdentifier: preferences.ownerId || 'tasksaathi_user',
+        orgId: agentStatus.orgId,
+        workspaceId: agentStatus.workspaceId,
+        appId: agentStatus.appId,
+        language,
+        sampleRate: 16000,
+        runtimeProxyBaseUrl: agentStatus.runtimeProxyBaseUrl,
+        interactionType: sdk.InteractionType.CALL,
+        agentVariables: {
+          preferred_language: language,
+          pending_tasks_count: String(pendingCount),
+          overdue_tasks_count: String(overdueCount),
+          approved_documents_count: String(documents.length),
+          workday_window: `${preferences.workdayStart}-${preferences.workdayEnd}`,
+        },
+      });
+
+      const audioInterface = new sdk.BrowserAudioInterface();
+      const agent = new sdk.ConversationAgent({
         // Real SARVAM_API_KEY never enters the browser; our Express route attaches it server-side.
         apiKey: 'server-proxied',
-        baseUrl: agentStatus.runtimeProxyBaseUrl,
+        baseUrl: validated.runtimeProxyBaseUrl,
         customHeaders: authHeaders,
         platform: 'browser',
         audioInterface,
-        config: {
-          user_identifier_type: 'custom',
-          user_identifier: preferences.ownerId || 'tasksaathi_user',
-          org_id: agentStatus.orgId,
-          workspace_id: agentStatus.workspaceId,
-          app_id: agentStatus.appId,
-          interaction_type: InteractionType.CALL,
-          input_sample_rate: 16000,
-          output_sample_rate: 16000,
-          initial_language_name: LANG_TO_SARVAM_NAME[language] ?? ('English' as VoiceLanguageName),
-          agent_variables: {
-            preferred_language: language,
-            pending_tasks_count: String(pendingCount),
-            overdue_tasks_count: String(overdueCount),
-            approved_documents_count: String(documents.length),
-            workday_window: `${preferences.workdayStart}-${preferences.workdayEnd}`,
-          },
-        },
+        config: validated.config,
         audioLevelCallback: (level) => {
           const val = typeof level === 'number' ? level : 0;
           setAudioLevel(Math.max(0, Math.min(1, val)));
@@ -277,21 +302,34 @@ export function TalkModePanel({
         transcriptCallback: async (msg: ServerTranscriptMsg) => {
           const role = msg.role === 'user' ? 'user' : 'agent';
           const text = typeof msg.content === 'string' ? msg.content : '';
-          if (text.trim()) {
-            appendEntry({ role, text: text.trim() });
-            setSessions((prev) =>
-              prev.map((s) => (s.id === newSessionId ? { ...s, turns: s.turns + 1 } : s))
-            );
+          if (!text.trim()) return;
+          sessionTurnsRef.current += 1;
+          appendEntry({ role, text: text.trim().slice(0, 2000) });
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === newSessionId ? { ...s, turns: sessionTurnsRef.current } : s
+            )
+          );
+          if (sessionTurnsRef.current >= VOICE_MAX_TRANSCRIPT_TURNS) {
+            appendEntry({
+              role: 'system',
+              text: `Reached session turn limit (${VOICE_MAX_TRANSCRIPT_TURNS}). Ending live call safely.`,
+            });
+            void stopSession('Turn limit reached');
           }
         },
         textCallback: async (msg: ServerTextChunkMsg | ServerTextMsgType) => {
           const text = 'text' in msg && typeof msg.text === 'string' ? msg.text : '';
           if (text.trim()) {
-            appendEntry({ role: 'agent', text: text.trim() });
+            appendEntry({ role: 'agent', text: text.trim().slice(0, 2000) });
           }
         },
         eventCallback: async (event: ServerEventBase) => {
           if (event.type === 'server.action.interaction_end') {
+            clearMaxDurationTimer();
+            agentRef.current = null;
+            activeSessionIdRef.current = null;
+            void notifyVoiceAgentSessionEnded();
             setConnState('disconnected');
             appendEntry({ role: 'system', text: 'Live voice session ended.' });
           }
@@ -299,29 +337,46 @@ export function TalkModePanel({
         startCallback: async () => {
           appendEntry({
             role: 'system',
-            text: `Connecting live voice session (${language}) via @sarvam/voice-agents-sdk...`,
+            text: `Connecting live voice session (${language}) via lazy-loaded voice runtime...`,
           });
         },
         endCallback: async () => {
+          clearMaxDurationTimer();
+          void notifyVoiceAgentSessionEnded();
           setConnState('disconnected');
         },
       });
 
       agentRef.current = agent;
       await agent.start();
-      const connected = await agent.waitForConnect(10);
+      const connected = await agent.waitForConnect(VOICE_SESSION_CONNECT_TIMEOUT_SEC);
       if (!connected) {
         await agent.stop().catch(() => {});
         agentRef.current = null;
+        activeSessionIdRef.current = null;
+        void notifyVoiceAgentSessionEnded();
         setConnState('error');
         setConnError(
-          'Connection timed out after 10 seconds. Check that the deployed Voice Agent has a committed version and microphone access is allowed.'
+          `Connection timed out after ${VOICE_SESSION_CONNECT_TIMEOUT_SEC} seconds. Check that the deployed Voice Agent has a committed version and microphone access is allowed.`
         );
         setSessions((prev) =>
           prev.map((s) => (s.id === newSessionId ? { ...s, status: 'Timed out' } : s))
         );
         return;
       }
+
+      const maxDurationMs =
+        agentStatus.maxSessionDurationSec && agentStatus.maxSessionDurationSec > 0
+          ? Math.min(agentStatus.maxSessionDurationSec * 1000, VOICE_SESSION_MAX_DURATION_MS)
+          : VOICE_SESSION_MAX_DURATION_MS;
+      clearMaxDurationTimer();
+      maxDurationTimerRef.current = window.setTimeout(() => {
+        appendEntry({
+          role: 'system',
+          text: `Maximum live voice duration (${Math.round(maxDurationMs / 60000)} min) reached. Ending call automatically.`,
+        });
+        void stopSession('Max duration reached');
+      }, maxDurationMs);
 
       setInteractionId(agent.getInteractionId() ?? null);
       setConnState('connected');
@@ -332,17 +387,22 @@ export function TalkModePanel({
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Failed to start live voice agent session.';
+      clearMaxDurationTimer();
       setConnState('error');
       setConnError(msg);
       if (agentRef.current) {
         await agentRef.current.stop().catch(() => {});
         agentRef.current = null;
       }
+      activeSessionIdRef.current = null;
+      void notifyVoiceAgentSessionEnded();
       setSessions((prev) =>
         prev.map((s) => (s.id === newSessionId ? { ...s, status: 'Error' } : s))
       );
+    } finally {
+      isStartingRef.current = false;
     }
-  }, [agentStatus, appendEntry, documents.length, isDemoMode, language, onToast, preferences.ownerId, preferences.workdayEnd, preferences.workdayStart, stopSession, tasks]);
+  }, [agentStatus, appendEntry, clearMaxDurationTimer, documents.length, isDemoMode, language, onToast, preferences.ownerId, preferences.workdayEnd, preferences.workdayStart, stopSession, tasks]);
 
   const toggleMute = () => {
     const current = agentRef.current;
@@ -436,16 +496,20 @@ export function TalkModePanel({
           <div className="flex items-center gap-2">
             <span
               className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                agentStatus?.ready
-                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-amber-500/12 text-amber-800 dark:text-amber-300'
+                agentStatus && !agentStatus.featureEnabled
+                  ? 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                  : agentStatus?.ready
+                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-amber-500/12 text-amber-800 dark:text-amber-300'
               }`}
             >
               {statusLoading
                 ? 'Checking...'
-                : agentStatus?.ready
-                  ? 'Agent Ready'
-                  : 'Setup Required'}
+                : agentStatus && !agentStatus.featureEnabled
+                  ? 'Disabled (Safe Mode)'
+                  : agentStatus?.ready
+                    ? 'Agent Ready'
+                    : 'Setup Required'}
             </span>
             <button
               type="button"
@@ -458,8 +522,28 @@ export function TalkModePanel({
           </div>
         </div>
 
+        {/* Honest Disabled-by-Feature-Flag Card */}
+        {!statusLoading && !isDemoMode && agentStatus && !agentStatus.featureEnabled && (
+          <div className="mt-4 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 p-4 text-xs text-slate-900 dark:text-slate-100">
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-slate-600 dark:text-slate-300" />
+              <div className="space-y-1.5">
+                <p className="font-semibold">
+                  Live Voice Agents Disabled ({agentStatus.securityAdvisory || VOICE_AGENTS_SECURITY_ADVISORY})
+                </p>
+                <p className="text-slate-600 dark:text-slate-300">
+                  {agentStatus.featureDisabledReason}
+                </p>
+                <p className="text-slate-500 dark:text-slate-400">
+                  The voice SDK is lazy-loaded and never imported while disabled. All 7 authenticated Safe Task Actions below and all other Sarvam features continue working normally.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Honest Setup Required Card */}
-        {!statusLoading && !isDemoMode && agentStatus && !agentStatus.ready && (
+        {!statusLoading && !isDemoMode && agentStatus && agentStatus.featureEnabled && !agentStatus.ready && (
           <div className="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/8 p-4 text-xs text-slate-900 dark:text-slate-100">
             <div className="flex items-start gap-2.5">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
@@ -505,7 +589,7 @@ export function TalkModePanel({
           {connState !== 'connected' && connState !== 'connecting' ? (
             <button
               type="button"
-              disabled={!agentStatus?.ready || isDemoMode}
+              disabled={!isVoiceAgentsLiveEnabled(agentStatus) || isDemoMode}
               onClick={() => void startLiveVoiceSession()}
               className="inline-flex items-center gap-2 rounded-lg bg-violet-700 px-4 py-2.5 text-sm font-medium text-white shadow-sm hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-50"
             >

@@ -26,6 +26,7 @@ export type SarvamErrorCategory =
   | 'none'
   | 'not_configured'
   | 'auth_failed'
+  | 'insufficient_credits'
   | 'rate_limited'
   | 'timeout'
   | 'invalid_request'
@@ -256,6 +257,11 @@ export interface AgentToolExecutionResult {
 export interface VoiceAgentSessionConfigResponse {
   ready: boolean;
   setupRequired: boolean;
+  featureEnabled: boolean;
+  featureDisabledReason: string | null;
+  securityAdvisory: string;
+  maxSessionDurationSec: number;
+  allowedSampleRates: number[];
   missingEnvVars: string[];
   runtimeProxyBaseUrl: string;
   orgId: string | null;

@@ -4,6 +4,7 @@ import {
   SARVAM_ECOSYSTEM_ENDPOINTS,
   SARVAM_MANAGED_AGENTS_ORIGIN,
 } from '../../../src/lib/sarvamConfig.ts';
+import { getEnvSecret } from '../env.ts';
 import { getSarvamApiKey, requestSarvamApi, SarvamApiError } from '../httpClient.ts';
 import type {
   ManagedAgentConfigSummary,
@@ -15,7 +16,7 @@ import type {
 function readManagedEnv(): { apiKey: string; agentId: string } {
   return {
     apiKey: getSarvamApiKey(),
-    agentId: process.env.SARVAM_MANAGED_AGENT_ID?.trim() || '',
+    agentId: getEnvSecret('SARVAM_MANAGED_AGENT_ID'),
   };
 }
 

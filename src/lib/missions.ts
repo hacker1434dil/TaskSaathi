@@ -107,6 +107,11 @@ export const CAPTURE_SOURCE_LABELS: Record<CaptureSourceType, string> = {
 
 const STORAGE_META_PREFIX = 'tasksaathi:missionMeta:';
 const STORAGE_CAPTURE_PREFIX = 'tasksaathi:captureInbox:';
+const SAFE_SCOPE_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function isSafeScopeId(scopeId: string): boolean {
+  return typeof scopeId === 'string' && SAFE_SCOPE_RE.test(scopeId);
+}
 
 function safeStorageGet(key: string): string | null {
   try {
@@ -126,34 +131,59 @@ function safeStorageSet(key: string, value: string): void {
   }
 }
 
+function safeStorageRemove(key: string): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
 export function loadMissionMetaMap(scopeId: string): Record<string, TaskMissionMeta> {
+  if (!isSafeScopeId(scopeId)) return {};
   const raw = safeStorageGet(`${STORAGE_META_PREFIX}${scopeId}`);
   if (!raw) return {};
   try {
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, TaskMissionMeta>) : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, TaskMissionMeta>;
   } catch {
     return {};
   }
 }
 
 export function saveMissionMetaMap(scopeId: string, map: Record<string, TaskMissionMeta>): void {
+  if (!isSafeScopeId(scopeId)) return;
   safeStorageSet(`${STORAGE_META_PREFIX}${scopeId}`, JSON.stringify(map));
 }
 
 export function loadCaptureInbox(scopeId: string): CaptureItem[] {
+  if (!isSafeScopeId(scopeId)) return [];
   const raw = safeStorageGet(`${STORAGE_CAPTURE_PREFIX}${scopeId}`);
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as CaptureItem[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is CaptureItem =>
+        Boolean(item) && typeof item === 'object' && typeof (item as CaptureItem).id === 'string'
+    );
   } catch {
     return [];
   }
 }
 
 export function saveCaptureInbox(scopeId: string, items: CaptureItem[]): void {
+  if (!isSafeScopeId(scopeId)) return;
   safeStorageSet(`${STORAGE_CAPTURE_PREFIX}${scopeId}`, JSON.stringify(items.slice(0, 60)));
+}
+
+export function clearLocalScopeData(scopeId: string): void {
+  if (!isSafeScopeId(scopeId)) return;
+  safeStorageRemove(`${STORAGE_META_PREFIX}${scopeId}`);
+  safeStorageRemove(`${STORAGE_CAPTURE_PREFIX}${scopeId}`);
 }
 
 /**

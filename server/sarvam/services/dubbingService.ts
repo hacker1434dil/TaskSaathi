@@ -9,6 +9,7 @@ import {
   SarvamApiError,
   uploadToSarvamSignedUrl,
 } from '../httpClient.ts';
+import { fileStateStore } from '../stateStore.ts';
 import type {
   DubbingExportArtifact,
   DubbingJobCreateRequest,
@@ -26,10 +27,45 @@ interface OwnedDubbingJobEntry {
   createdAtMs: number;
 }
 
+const DUBBING_STORE_NAME = 'dubbing-jobs';
 const MAX_OWNED_DUBBING_REGISTRY = 500;
+const MAX_DUBBING_ENTRY_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const ownedDubbingJobs = new Map<string, OwnedDubbingJobEntry>();
 
+function hydrateDubbingRegistry(): void {
+  ownedDubbingJobs.clear();
+  const saved = fileStateStore.readJson<OwnedDubbingJobEntry[]>(DUBBING_STORE_NAME);
+  if (!Array.isArray(saved)) return;
+  const cutoff = Date.now() - MAX_DUBBING_ENTRY_AGE_MS;
+  for (const entry of saved) {
+    if (
+      entry &&
+      typeof entry.jobId === 'string' &&
+      typeof entry.ownerId === 'string' &&
+      typeof entry.createdAtMs === 'number' &&
+      entry.createdAtMs >= cutoff
+    ) {
+      ownedDubbingJobs.set(entry.jobId, entry);
+    }
+  }
+}
+
+function persistDubbingRegistry(): void {
+  fileStateStore.writeJson<OwnedDubbingJobEntry[]>(
+    DUBBING_STORE_NAME,
+    Array.from(ownedDubbingJobs.values())
+  );
+}
+
+hydrateDubbingRegistry();
+
 function pruneOwnedDubbingRegistry(): void {
+  const cutoff = Date.now() - MAX_DUBBING_ENTRY_AGE_MS;
+  for (const [jobId, entry] of ownedDubbingJobs.entries()) {
+    if (entry.createdAtMs < cutoff) {
+      ownedDubbingJobs.delete(jobId);
+    }
+  }
   if (ownedDubbingJobs.size <= MAX_OWNED_DUBBING_REGISTRY) return;
   const entries = Array.from(ownedDubbingJobs.values()).sort((a, b) => a.createdAtMs - b.createdAtMs);
   const removeCount = entries.length - MAX_OWNED_DUBBING_REGISTRY;
@@ -41,6 +77,7 @@ function pruneOwnedDubbingRegistry(): void {
 export function registerOwnedDubbingJob(entry: OwnedDubbingJobEntry): void {
   ownedDubbingJobs.set(entry.jobId, entry);
   pruneOwnedDubbingRegistry();
+  persistDubbingRegistry();
 }
 
 export function assertDubbingJobOwnership(
@@ -48,11 +85,14 @@ export function assertDubbingJobOwnership(
   ownerId: string,
   options: { requireRegistered?: boolean } = {}
 ): OwnedDubbingJobEntry | null {
+  // Security invariant: fail CLOSED by default so unknown/unregistered jobs
+  // cannot be started, polled, or exported after a restart or by guessing jobIds.
+  const requireRegistered = options.requireRegistered !== false;
   const existing = ownedDubbingJobs.get(jobId) ?? null;
   if (!existing) {
-    if (options.requireRegistered) {
+    if (requireRegistered) {
       throw new SarvamApiError(
-        'Dubbing job was not found for your account or its upload session expired. Please create a new dubbing job.',
+        'Dubbing job was not found for your account or its session expired. Please create a new dubbing job.',
         404,
         'DUBBING_JOB_NOT_FOUND',
         'invalid_request'
@@ -71,8 +111,13 @@ export function assertDubbingJobOwnership(
   return existing;
 }
 
+export function reloadDubbingRegistryFromDisk(): void {
+  hydrateDubbingRegistry();
+}
+
 export function clearDubbingRegistryForTests(): void {
   ownedDubbingJobs.clear();
+  fileStateStore.delete(DUBBING_STORE_NAME);
 }
 
 /**
@@ -227,8 +272,9 @@ export async function uploadDubbingMediaForOwner(params: {
   });
 
   entry.status = 'uploaded';
-  // Discard single-use signed upload URL after upload completes.
+  // Discard single-use signed upload URL immediately from memory AND disk.
   entry.uploadUrl = null;
+  persistDubbingRegistry();
 
   return { jobId: entry.jobId, uploaded: true, status: 'uploaded' };
 }
@@ -238,9 +284,11 @@ export async function startDubbingJob(
   ownerId?: string
 ): Promise<Record<string, unknown>> {
   if (ownerId) {
-    const entry = assertDubbingJobOwnership(jobId, ownerId);
+    const entry = assertDubbingJobOwnership(jobId, ownerId, { requireRegistered: true });
     if (entry) {
       entry.status = 'queued';
+      entry.uploadUrl = null;
+      persistDubbingRegistry();
     }
   }
   const url = buildDubbingJobUrl(jobId, 'start');
@@ -260,7 +308,7 @@ export async function getDubbingLiveStatus(
   ownerId?: string
 ): Promise<Record<string, unknown>> {
   if (ownerId) {
-    assertDubbingJobOwnership(jobId, ownerId);
+    assertDubbingJobOwnership(jobId, ownerId, { requireRegistered: true });
   }
   const url = buildDubbingJobUrl(jobId, 'live-status');
   const response = await requestSarvamApi({
@@ -328,6 +376,7 @@ export async function getDubbingLiveStatusNormalized(
     const entry = ownedDubbingJobs.get(jobId);
     if (entry && entry.ownerId === ownerId) {
       entry.status = normalized.status;
+      persistDubbingRegistry();
     }
   }
   return normalized;
@@ -411,7 +460,7 @@ export async function getDubbingExportStatus(
   raw: Record<string, unknown>;
 }> {
   if (ownerId) {
-    assertDubbingJobOwnership(jobId, ownerId);
+    assertDubbingJobOwnership(jobId, ownerId, { requireRegistered: true });
   }
   const url = buildDubbingJobUrl(jobId, 'export-status');
   const response = await requestSarvamApi({

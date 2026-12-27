@@ -7,6 +7,7 @@ import {
   doc,
   getCountFromServer,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -73,6 +74,7 @@ import {
   saveCaptureInbox,
   saveMissionMetaMap,
 } from './lib/missions';
+import { clearTranslationCache, setTranslationCacheScope } from './lib/translationCache';
 import type {
   CaptureItem,
   CaptureSourceType,
@@ -246,11 +248,13 @@ function TaskSaathiApp() {
     setPendingAudioBlob(null);
     setPendingAudioDuration(null);
     deliveredIdsRef.current.clear();
+    clearTranslationCache();
   }, []);
 
   // Load UID-scoped Mission Board metadata & Capture Inbox from localStorage when user changes.
   useEffect(() => {
     if (!user || isDemoMode) return;
+    setTranslationCacheScope(user.uid);
     setMissionMetaMap(loadMissionMetaMap(user.uid));
     setCaptures(loadCaptureInbox(user.uid));
   }, [user, isDemoMode]);
@@ -319,6 +323,7 @@ function TaskSaathiApp() {
         clearUserScopedState();
       }
       lastUidRef.current = nextUid;
+      setTranslationCacheScope(nextUser && nextUser.emailVerified ? nextUid : null);
 
       setUser(nextUser);
       setAuthReady(true);
@@ -327,6 +332,7 @@ function TaskSaathiApp() {
         setIsDemoMode(false);
         if (!nextUser.emailVerified) {
           clearUserScopedState();
+          setTranslationCacheScope(null);
           pushToast(
             'error',
             'Your Google email is not verified. Firestore security rules require a verified email.'
@@ -445,10 +451,67 @@ function TaskSaathiApp() {
       plansQuery,
       (snapshot) => {
         if (cancelled) return;
-        setDailyPlans(
-          snapshot.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DailyPlanItem, 'id'>) }))
-        );
+        const basePlans: DailyPlanItem[] = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<DailyPlanItem, 'id'>),
+        }));
+        setDailyPlans(basePlans);
         setHasMorePlans(snapshot.size >= plansLimit);
+
+        // Hydrate slots from /dailyPlans/{planId}/slots subcollection for new plans (slots == [])
+        // while keeping legacy embedded plans working seamlessly.
+        const emptySlotPlans = basePlans.filter((p) => !Array.isArray(p.slots) || p.slots.length === 0);
+        if (emptySlotPlans.length > 0) {
+          void Promise.all(
+            emptySlotPlans.map(async (plan) => {
+              try {
+                const slotsSnap = await getDocs(
+                  query(
+                    collection(db, 'dailyPlans', plan.id, 'slots'),
+                    where('ownerId', '==', uid),
+                    limit(30)
+                  )
+                );
+                const subSlots = slotsSnap.docs
+                  .map((sd) => {
+                    const data = sd.data() as {
+                      title: string;
+                      type: 'task' | 'break';
+                      priority: 'high' | 'medium' | 'low';
+                      estimatedMinutes: number;
+                      scheduledStart: string;
+                      scheduledEnd: string;
+                      steps: string[];
+                    };
+                    return {
+                      id: sd.id,
+                      title: data.title,
+                      type: data.type,
+                      priority: data.priority,
+                      estimatedMinutes: data.estimatedMinutes,
+                      scheduledStart: data.scheduledStart,
+                      scheduledEnd: data.scheduledEnd,
+                      steps: Array.isArray(data.steps) ? data.steps : [],
+                    };
+                  })
+                  .sort((a, b) => a.scheduledStart.localeCompare(b.scheduledStart));
+                return { planId: plan.id, slots: subSlots };
+              } catch {
+                return { planId: plan.id, slots: [] };
+              }
+            })
+          ).then((hydrated) => {
+            if (cancelled) return;
+            const slotMap = new Map(hydrated.map((h) => [h.planId, h.slots]));
+            setDailyPlans((prev) =>
+              prev.map((p) => {
+                if (Array.isArray(p.slots) && p.slots.length > 0) return p;
+                const loaded = slotMap.get(p.id);
+                return loaded ? { ...p, slots: loaded } : p;
+              })
+            );
+          });
+        }
       },
       (err) => onListenerError(err, 'dailyPlans')
     );
@@ -761,6 +824,7 @@ function TaskSaathiApp() {
     } finally {
       setIsDemoMode(false);
       lastUidRef.current = null;
+      setTranslationCacheScope(null);
       clearUserScopedState();
     }
   };
@@ -1335,19 +1399,38 @@ function TaskSaathiApp() {
       return;
     }
     try {
-      await addDoc(collection(db, 'dailyPlans'), {
+      const planRef = doc(collection(db, 'dailyPlans'));
+      const batch = writeBatch(db);
+      batch.set(planRef, {
         ownerId: user.uid,
         planTitle: plan.planTitle.slice(0, 160),
         summary: plan.summary.slice(0, 1200),
         targetDate: plan.targetDate,
         availableStart: plan.availableStart,
         availableEnd: plan.availableEnd,
-        slots: cleanSlots,
+        slots: [],
         accepted: true,
         isDemo: plan.isDemo,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      for (const slot of cleanSlots) {
+        const slotId = /^[a-zA-Z0-9_-]{1,128}$/.test(slot.id) ? slot.id : makeSafeId('slot');
+        batch.set(doc(db, 'dailyPlans', planRef.id, 'slots', slotId), {
+          ownerId: user.uid,
+          planId: planRef.id,
+          title: slot.title,
+          type: slot.type,
+          priority: slot.priority,
+          estimatedMinutes: slot.estimatedMinutes,
+          scheduledStart: slot.scheduledStart,
+          scheduledEnd: slot.scheduledEnd,
+          steps: slot.steps,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'dailyPlans');
     }
@@ -1460,12 +1543,31 @@ function TaskSaathiApp() {
           updatedAt: serverTimestamp(),
         });
       }
+      const demoPlan = buildDemoPlan(user.uid);
+      const demoPlanSlots = sanitizeSlots(demoPlan.slots);
       const planRef = doc(collection(db, 'dailyPlans'));
       batch.set(planRef, {
-        ...buildDemoPlan(user.uid),
+        ...demoPlan,
+        slots: [],
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      for (const slot of demoPlanSlots) {
+        const slotId = /^[a-zA-Z0-9_-]{1,128}$/.test(slot.id) ? slot.id : makeSafeId('slot');
+        batch.set(doc(db, 'dailyPlans', planRef.id, 'slots', slotId), {
+          ownerId: user.uid,
+          planId: planRef.id,
+          title: slot.title,
+          type: slot.type,
+          priority: slot.priority,
+          estimatedMinutes: slot.estimatedMinutes,
+          scheduledStart: slot.scheduledStart,
+          scheduledEnd: slot.scheduledEnd,
+          steps: slot.steps,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
       await batch.commit();
       pushToast('success', 'Loaded 5 sample tasks and 1 sample plan (labeled Sample).');
     } catch (err) {
@@ -1502,6 +1604,16 @@ function TaskSaathiApp() {
         }
       }
       for (const p of dailyPlans.filter((p) => p.isDemo)) {
+        try {
+          const slotsSnap = await getDocs(
+            query(collection(db, 'dailyPlans', p.id, 'slots'), where('ownerId', '==', user.uid))
+          );
+          for (const sd of slotsSnap.docs) {
+            batch.delete(doc(db, 'dailyPlans', p.id, 'slots', sd.id));
+          }
+        } catch {
+          // Ignore if legacy plan has no subcollection slots
+        }
         batch.delete(doc(db, 'dailyPlans', p.id));
       }
       await batch.commit();
@@ -1903,7 +2015,7 @@ function TaskSaathiApp() {
       const end = sanitizeTimeKey(payload.plan.availableEnd) || '18:00';
       if (cleanSlots.length > 0 && end > start) {
         const planRef = doc(collection(db, 'dailyPlans'));
-        ops.push((batch) =>
+        ops.push((batch) => {
           batch.set(planRef, {
             ownerId: user.uid,
             planTitle: sanitizeString(payload.plan!.planTitle, 160) || `${safeTitle} plan`,
@@ -1911,13 +2023,29 @@ function TaskSaathiApp() {
             targetDate: sanitizeDateKey(payload.plan!.targetDate) || todayDateKey(),
             availableStart: start,
             availableEnd: end,
-            slots: cleanSlots,
+            slots: [],
             accepted: true,
             isDemo: false,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          })
-        );
+          });
+          for (const slot of cleanSlots) {
+            const slotId = /^[a-zA-Z0-9_-]{1,128}$/.test(slot.id) ? slot.id : makeSafeId('slot');
+            batch.set(doc(db, 'dailyPlans', planRef.id, 'slots', slotId), {
+              ownerId: user.uid,
+              planId: planRef.id,
+              title: slot.title,
+              type: slot.type,
+              priority: slot.priority,
+              estimatedMinutes: slot.estimatedMinutes,
+              scheduledStart: slot.scheduledStart,
+              scheduledEnd: slot.scheduledEnd,
+              steps: slot.steps,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        });
         planSaved = true;
       }
     }

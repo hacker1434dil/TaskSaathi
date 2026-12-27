@@ -11,8 +11,10 @@
     "clean": "rm -rf dist server.js",
     "postinstall": "rm -rf node_modules/.bin/node node_modules/node",
     "lint": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
-    "test:unit": "tsx --test tests/functional.test.ts tests/security.test.ts tests/sarvam-ecosystem.test.ts tests/document-intelligence.test.ts tests/multilingual.test.ts tests/agents.test.ts tests/studio.test.ts tests/integration-dashboard.test.ts",
-    "test:api": "node --test tests/api-validation.test.ts"
+    "test:unit": "tsx --test tests/functional.test.ts tests/security.test.ts tests/security-audit.test.ts tests/persistence-architecture.test.ts tests/voice-agents-security.test.ts tests/sarvam-ecosystem.test.ts tests/document-intelligence.test.ts tests/multilingual.test.ts tests/agents.test.ts tests/studio.test.ts tests/integration-dashboard.test.ts",
+    "test:api": "node --test tests/api-validation.test.ts",
+    "test:rules:lint": "eslint firestore.rules",
+    "test:rules": "firebase emulators:exec --only firestore --project demo-tasksaathi \"tsx --test tests/firestore.rules.test.ts\""
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -35,14 +37,16 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.25.0",
+    "firebase-tools": "^16.0.1",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "typescript": "^7.0.2"
   }
 }

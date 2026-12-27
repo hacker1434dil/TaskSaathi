@@ -13,6 +13,7 @@ import {
   buildTranslationCacheKey,
   getCachedTranslation,
   setCachedTranslation,
+  setTranslationCacheScope,
 } from '../src/lib/translationCache.ts';
 import { enIN } from '../src/i18n/locales/en-IN.ts';
 import { hiIN } from '../src/i18n/locales/hi-IN.ts';
@@ -153,16 +154,21 @@ test('translationCache builds deterministic keys distinguishing model, mode, out
   assert.notEqual(k1, kScript);
   assert.notEqual(k1, kLang);
 
-  setCachedTranslation(base, {
-    translatedText: 'शुक्रवार तक Java असाइनमेंट पूरा करें।',
-    model: 'mayura:v1',
-    sourceLanguageCode: 'en-IN',
-    targetLanguageCode: 'hi-IN',
-  });
-  const hit = getCachedTranslation(base);
-  assert.ok(hit);
-  assert.equal(hit.translatedText, 'शुक्रवार तक Java असाइनमेंट पूरा करें।');
-  assert.equal(getCachedTranslation({ ...base, targetLanguageCode: 'ta-IN' }), null);
+  setTranslationCacheScope('uid_multilingual_test');
+  try {
+    setCachedTranslation(base, {
+      translatedText: 'शुक्रवार तक Java असाइनमेंट पूरा करें।',
+      model: 'mayura:v1',
+      sourceLanguageCode: 'en-IN',
+      targetLanguageCode: 'hi-IN',
+    });
+    const hit = getCachedTranslation(base);
+    assert.ok(hit);
+    assert.equal(hit.translatedText, 'शुक्रवार तक Java असाइनमेंट पूरा करें।');
+    assert.equal(getCachedTranslation({ ...base, targetLanguageCode: 'ta-IN' }), null);
+  } finally {
+    setTranslationCacheScope(null);
+  }
 });
 
 test('firestore.rules allowlists all 11 languages and all 6 documented Bulbul v4 Flash speakers', () => {

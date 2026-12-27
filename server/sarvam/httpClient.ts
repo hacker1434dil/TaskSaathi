@@ -3,8 +3,11 @@ import {
   validateSarvamSignedTransferUrl,
   type SarvamHostGroup,
 } from '../../src/lib/sarvamConfig.ts';
+import { getSarvamApiKey } from './env.ts';
 import { recordVerificationError, recordVerificationSuccess } from './health.ts';
 import type { SarvamErrorCategory, SarvamProductId } from './types.ts';
+
+export { getSarvamApiKey };
 
 export class SarvamApiError extends Error {
   statusCode: number;
@@ -27,9 +30,8 @@ export class SarvamApiError extends Error {
   }
 }
 
-export function getSarvamApiKey(): string {
-  return process.env.SARVAM_API_KEY?.trim() || '';
-}
+const INSUFFICIENT_CREDITS_RE =
+  /insufficient[_\s-]*(credit|credits|balance|quota|funds)|quota[_\s-]*(exceeded|exhausted)|out[_\s-]*of[_\s-]*credits|payment[_\s-]*required/i;
 
 function parseBoundedRetryAfter(raw: string | null): number | undefined {
   if (!raw) return undefined;
@@ -38,12 +40,35 @@ function parseBoundedRetryAfter(raw: string | null): number | undefined {
   return Math.min(120, Math.max(1, Math.ceil(n)));
 }
 
-export function mapHttpStatusToCategory(status: number): SarvamErrorCategory {
-  if (status === 401 || status === 403) return 'auth_failed';
-  if (status === 429) return 'rate_limited';
+export function mapHttpStatusToCategory(
+  status: number,
+  errorHint?: string
+): SarvamErrorCategory {
+  if (status === 402) return 'insufficient_credits';
+  if (status === 401 || status === 403) {
+    if (errorHint && INSUFFICIENT_CREDITS_RE.test(errorHint)) {
+      return 'insufficient_credits';
+    }
+    return 'auth_failed';
+  }
+  if (status === 429) {
+    if (errorHint && INSUFFICIENT_CREDITS_RE.test(errorHint)) {
+      return 'insufficient_credits';
+    }
+    return 'rate_limited';
+  }
   if (status === 408 || status === 504) return 'timeout';
   if (status >= 400 && status <= 499) return 'invalid_request';
   return 'upstream_unavailable';
+}
+
+export async function peekSafeErrorHint(response: globalThis.Response): Promise<string> {
+  try {
+    const raw = await response.clone().text();
+    return raw.slice(0, 512);
+  } catch {
+    return '';
+  }
 }
 
 export interface SarvamRequestOptions {
@@ -121,17 +146,31 @@ export async function requestSarvamApi(options: SarvamRequestOptions): Promise<g
       }
 
       if (!response.ok) {
-        const category = mapHttpStatusToCategory(response.status);
+        const errorHint =
+          response.status === 401 || response.status === 403 || response.status === 429
+            ? await peekSafeErrorHint(response)
+            : '';
+        const category = mapHttpStatusToCategory(response.status, errorHint);
         const retryAfterSec = parseBoundedRetryAfter(response.headers.get('retry-after'));
         recordVerificationError(options.productId, category);
         const statusCode =
-          response.status === 429
-            ? 429
-            : response.status >= 400 && response.status <= 499
-              ? response.status
-              : 503;
+          response.status === 402
+            ? 402
+            : response.status === 429
+              ? 429
+              : response.status >= 400 && response.status <= 499
+                ? response.status
+                : 503;
+        const message =
+          category === 'auth_failed'
+            ? `Sarvam ${options.productId} rejected server credentials (HTTP ${response.status}).`
+            : category === 'insufficient_credits'
+              ? `Sarvam ${options.productId} account has insufficient credits or exhausted quota (HTTP ${response.status}).`
+              : category === 'rate_limited'
+                ? `Sarvam ${options.productId} rate limit reached (HTTP 429). Please retry shortly.`
+                : `Sarvam ${options.productId} request failed (HTTP ${response.status}).`;
         throw new SarvamApiError(
-          `Sarvam ${options.productId} request failed (HTTP ${response.status}).`,
+          message,
           statusCode,
           category.toUpperCase(),
           category,

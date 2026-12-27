@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { fileStateStore } from './stateStore.ts';
 import type { SarvamQuotaSnapshot, SarvamQuotaTier } from './types.ts';
 
 function parseQuotaLimit(envName: string, fallback: number): number {
@@ -26,15 +27,50 @@ function currentUtcDayKey(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+const QUOTA_STORE_NAME = 'quota-usage';
 const MAX_USAGE_BUCKETS = 10_000;
 const usageStore = new Map<string, number>();
 let lastTrackedDay = currentUtcDayKey();
+
+interface PersistedQuotaState {
+  day: string;
+  counts: Record<string, number>;
+}
+
+function hydrateQuotaStore(): void {
+  usageStore.clear();
+  const today = currentUtcDayKey();
+  lastTrackedDay = today;
+  const saved = fileStateStore.readJson<PersistedQuotaState>(QUOTA_STORE_NAME);
+  if (!saved || saved.day !== today || !saved.counts || typeof saved.counts !== 'object') {
+    return;
+  }
+  for (const [k, v] of Object.entries(saved.counts)) {
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      usageStore.set(k, Math.floor(v));
+    }
+  }
+}
+
+function persistQuotaStore(): void {
+  const counts: Record<string, number> = {};
+  for (const [k, v] of usageStore.entries()) {
+    counts[k] = v;
+  }
+  fileStateStore.writeJson<PersistedQuotaState>(QUOTA_STORE_NAME, {
+    day: lastTrackedDay,
+    counts,
+  });
+}
+
+hydrateQuotaStore();
 
 function ensureDayFresh(): void {
   const today = currentUtcDayKey();
   if (today !== lastTrackedDay) {
     usageStore.clear();
     lastTrackedDay = today;
+    persistQuotaStore();
   }
 }
 
@@ -71,6 +107,7 @@ export function checkAndConsumeQuota(
 
   const nextUsed = used + units;
   usageStore.set(key, nextUsed);
+  persistQuotaStore();
   return {
     allowed: true,
     snapshot: {
@@ -136,8 +173,13 @@ export function setCachedValue<T>(key: string, value: T, ttlMs = 10 * 60_000): v
   });
 }
 
+export function reloadQuotaStoreFromDisk(): void {
+  hydrateQuotaStore();
+}
+
 export function resetQuotaAndCacheForTests(): void {
   usageStore.clear();
   responseCache.clear();
   lastTrackedDay = currentUtcDayKey();
+  fileStateStore.delete(QUOTA_STORE_NAME);
 }

@@ -1,59 +1,89 @@
-# TaskSaathi Firestore Security Specification
+# TaskSaathi Security & Reliability Specification
 
-This document reconciles the exact rules implemented in `firestore.rules` with the schema in `firebase-blueprint.json`.
+This document reconciles the security rules in `firestore.rules`, the schema in `firebase-blueprint.json`, backend state persistence, client storage isolation, and secret handling.
 
-## 1. Access Control & Data Invariants
-1. **Default deny**: A top-level `match /{document=**}` rule denies all reads and writes unless explicitly matched below.
+## 1. Access Control & Firestore Invariants
+1. **Default deny**: A top-level `match /{document=**}` rule denies all reads and writes unless explicitly matched.
 2. **Verified identity gate**: Every collection requires `request.auth != null && request.auth.token.email_verified == true` (`isVerifiedUser()`).
 3. **Owner isolation**:
    - `users/{userId}` and `userPreferences/{userId}` restrict `get`, `create`, `update`, and `delete` strictly to `request.auth.uid == userId`, with `allow list: if false;`.
-   - `tasks`, `dailyPlans`, `focusSessions`, and `reminders` restrict `get`, `create`, `update`, and `delete` to records where `ownerId == request.auth.uid`.
-   - Every `allow list` rule enforces `resource.data.ownerId == request.auth.uid`, rejecting blanket collection reads without an owner filter.
-4. **Immutability**: `uid` (on `users`), `ownerId` (on owned collections), and `createdAt` cannot be modified after creation. `focusSessions` is strictly append-only (`allow update: if false;`), though owners may delete their own history.
-5. **Server timestamps**: `createdAt == request.time` on create and `updatedAt == request.time` on create/update across all mutable collections.
-6. **Path ID hardening**: All single-document operations (`get`, `create`, `update`, `delete`) verify `isValidId(id)` (`^[a-zA-Z0-9_\-]+$`, length `1..128`).
+   - `tasks`, `dailyPlans`, `dailyPlans/{planId}/slots`, `focusSessions`, `reminders`, `documentSources`, `knowledgeChunks`, `studyCapsules`, and `dubbingJobs` restrict all operations strictly to `ownerId == request.auth.uid`.
+   - Every `allow list` rule enforces `resource.data.ownerId == request.auth.uid`, rejecting blanket collection queries without an owner filter.
+4. **Immutability**: `uid`, `ownerId`, `planId` (on slots), `jobId` (on dubbingJobs), and `createdAt` cannot be modified after creation. `focusSessions` and `knowledgeChunks` are strictly append-only (`allow update: if false;`), though owners may delete their own records.
+5. **Server timestamps**: `createdAt == request.time` on create and `updatedAt == request.time` on create/update across mutable collections.
+6. **Path ID hardening**: All single-document operations verify `isValidId(id)` (`^[a-zA-Z0-9_\-]+$`, length `1..128`).
 7. **No unexpected / shadow fields**:
    - Creates enforce both `data.keys().hasAll([...])` and `data.keys().hasOnly([...])`.
    - Updates call `isValid[Entity](incoming())` AND restrict `incoming().diff(existing()).affectedKeys().hasOnly([...])`.
 8. **Format and size bounds**:
    - `users.email`: length `3..254`, matches `^[^@\s]+@[^@\s]+\.[^@\s]+$`.
-   - `users.photoURL`: length `<= 1024`, empty or `https://...` (blocks `javascript:` / `data:` URLs).
-   - `dueDate` / `completedDateKey`: `""` or `YYYY-MM-DD`; `dueTime`: `""` or `HH:MM` (24-hour).
+   - `users.photoURL`: length `<= 1024`, empty or `https://...`.
+   - `dueDate` / `completedDateKey`: `""` or `YYYY-MM-DD`; `dueTime`: `""` or `HH:MM`.
    - `workdayStart` / `workdayEnd` / `availableStart` / `availableEnd`: strict 24-hour `HH:MM`, and `availableEnd > availableStart`.
    - `reminderTime`: `""` or `YYYY-MM-DDTHH:MM[:SS[.mmm]][Z]`, length `<= 32`; `reminderStatus == 'scheduled'` requires non-empty `reminderTime`.
-   - `reminders.scheduledFor`: non-empty timestamp matching the same format, length `<= 32`.
-   - `title <= 160`, `description <= 1000`, `notes <= 2000`, `summary <= 1200`, `displayName <= 120`.
-   - Numeric bounds enforced on focus durations (`1..180`), breaks (`0..90` / `0..60`), task estimates (`0..1440`), and slot estimates (`1..600`).
-9. **Atomic task toggle allowlist**: The `tasks` update rule explicitly permits updating `['status', 'completedDateKey', 'reminderStatus', 'updatedAt']` so completing/restoring a task can dismiss or restore its reminder status in the same `writeBatch` as its `reminders` document.
+   - `dubbingJobs`: `rightsAttested == true` enforced on create and update; third-party voice cloning permanently disabled (`voice_cloning: false`).
 
-## 2. Array Validation Coverage & Known Firestore Rules Limitation
-- **Task `subtasks` (Exhaustive — all 25 indices validated)**: `isValidSubtaskList` validates `list.size() <= 25` and explicitly calls `isValidSubtaskItem(list[i])` for **every index `0..24`**. Each subtask must have exact keys `['id', 'title', 'completed']`, safe `id` (`^[a-zA-Z0-9_\-]+$`, `1..64`), `title` (`1..200`), and boolean `completed`.
-- **Daily Plan `slots` and nested `steps` (Boundary validation + Recommended Schema Change)**:
-  - Firestore Security Rules has no `for`/`all`/`map` loop syntax and enforces a strict per-request expression budget. Exhaustively checking every combination of `30 slots x 12 nested steps` (360 strings plus slot metadata) inside rules exceeds that runtime budget.
-  - **What `firestore.rules` enforces right now**:
-    - `slots is list && slots.size() <= 30`.
-    - Validates `slots[0]`, `slots[1]` (when `size > 1`), and `slots[slots.size() - 1]` (when `size > 2`) with exact keys, safe ID regex, `title` length `1..160`, `type in ['task', 'break']`, `priority in ['high', 'medium', 'low']`, `estimatedMinutes` `1..600`, strict 24-hour `HH:MM` regex, `scheduledEnd > scheduledStart`, `steps.size() <= 12`, and non-empty string bounds on `steps[0]` and `steps[steps.size() - 1]`.
-  - **Defense in depth**: Both `/api/ai/plan` (Zod schema + `normalizeScheduleSlots`) and the client (`sanitizeSlots` + `validateSchedule`) validate **every slot and every nested step** before persistence.
-  - **Recommended schema migration for exhaustive rules-level validation**:
-    - Replace the embedded `slots` array with a subcollection: `/dailyPlans/{planId}/slots/{slotId}` storing `{ ownerId, planId, title, type, priority, estimatedMinutes, scheduledStart, scheduledEnd, steps, createdAt, updatedAt }`.
-    - On each slot document, `firestore.rules` can then verify `steps.size() <= 12` and validate **every single index `0..11`** directly inside the rule with zero expression-budget pressure, while checking parent ownership via `get(/databases/$(database)/documents/dailyPlans/$(planId)).data.ownerId == request.auth.uid`.
-    - (Note: Switching plan writes to `firebase-admin` server-side Firestore is only possible on projects where IAM allows server-side Firestore access; Google-hosted Starter Tier projects rely on client SDK + `firestore.rules`.)
+## 2. Array Validation Coverage (Updated Audit 1)
+Firestore Security Rules has no loop syntax and enforces a per-request expression cap (~1,000 expressions). All bounded flat arrays now validate **every single permitted index**:
 
-## 3. Security Test Matrix ("Dirty Dozen" + Array & Format Cases)
-| # | Scenario | Expected Result | Rule Guard |
+| Collection / Field | Validator | Coverage | Max Size |
 |---|---|---|---|
-| 1 | Cross-user task `get` (`/tasks/userA_task` by User B) | `PERMISSION_DENIED` | `existing().ownerId == request.auth.uid` |
-| 2 | Blanket task `list` without `where('ownerId', '==', uid)` | `PERMISSION_DENIED` | `resource.data.ownerId == request.auth.uid` |
-| 3 | Owner spoofing on create (`ownerId: "userB"`) | `PERMISSION_DENIED` | `data.ownerId == request.auth.uid` |
+| `tasks.subtasks` | `isValidSubtaskList` | **Exhaustive** (`0..24`) | 25 maps (`id`, `title`, `completed`) |
+| `dailyPlans/{planId}/slots/{slotId}.steps` | `isValidStepList` | **Exhaustive** (`0..11`) | 12 non-empty strings (`1..240` chars) |
+| `documentSources.topics` | `isValidTopicList` | **Exhaustive** (`0..24`) | 25 non-empty strings (`1..120` chars) |
+| `dubbingJobs.targetLanguages` | `isValidDubbingTargetList` | **Exhaustive** (`0..11`) | 12 allowlisted BCP-47 codes |
+| `dubbingJobs.exportOptions` | `isValidDubbingExportList` | **Exhaustive** (`0..4`) | 5 allowlisted export types |
+| `dailyPlans.slots` (legacy embedded field) | `isValidSlotList` + create/update lock | **Locked empty on create** (`incoming().slots.size() == 0`) and immutable/empty on update (`incoming().slots.size() == 0 \|\| incoming().slots == existing().slots`) | 0 for new plans (legacy read-only up to 30) |
+| `knowledgeChunks.embedding` | `isValidEmbeddingVector` | Boundary + length check (`0` or `768`, `vec[0]` & `vec[767]` numbers) | 768 floats (checking all 768 individually exceeds Firestore Rules' 1,000-expression budget; validated server-side via Zod) |
+
+### Subcollection Migration: `/dailyPlans/{planId}/slots/{slotId}`
+- New daily plans store `slots: []` on the parent `/dailyPlans/{planId}` document and write every slot as an individual document inside `/dailyPlans/{planId}/slots/{slotId}` within the same `writeBatch`.
+- Slot creation enforces `isValidSlotDoc(incoming(), planId)` (including exhaustive `isValidStepList` across indices `0..11`) and parent ownership via `getAfter(/databases/$(database)/documents/dailyPlans/$(planId)).data.ownerId == request.auth.uid`.
+- Legacy plans containing embedded `slots` remain readable by their owner without migration data loss.
+
+## 3. Server-Side Persistent State & Scaling Limitations (Audit 2)
+The Express backend uses `server/sarvam/stateStore.ts` to persist security-critical runtime state atomically (temp file with `0o600` permissions + `renameSync`) inside `.data/` (or `TASKSAATHI_STATE_DIR`, gitignored):
+
+| State | File | Persistence & Security Behavior |
+|---|---|---|
+| Per-UID daily Sarvam quotas (`quota.ts`) | `quota-usage.json` | Survives process restarts on the same container/disk. Resets cleanly on UTC day rollover. |
+| Agent approval proposals (`agentToolsService.ts`) | `agent-proposals.json` | Pending, approved, and rejected proposals survive restarts so single-use replay prevention persists (`409` on replay, `403` on foreign UID). TTL 30 min. |
+| Dubbing job ownership registry (`dubbingService.ts`) | `dubbing-jobs.json` | Ownership survives restarts. **Fail-closed** (`requireRegistered: true` by default on `upload`, `start`, `live-status`, `export-status`): unknown jobs return `404`, foreign UIDs return `403`. Single-use signed `uploadUrl` is cleared from memory **and** disk immediately after upload or start. |
+| Product probe status (`health.ts`) | In-memory only | Intentionally **not** persisted across restarts so cold starts always reset to `configured_unverified` rather than falsely displaying `verified`. |
+| Express rate limiters (`express-rate-limit`) | In-memory only | Single-instance burst protection only. **Not** global multi-instance protection. |
+
+### Known Platform Limitations (Honest Disclosure)
+- **Starter Tier IAM constraint**: The active GCP project (`iron-xylopolist-t3zd3`) is a Google-hosted Starter Tier project where IAM blocks server-side `firebase-admin` Firestore reads/writes (only `verifyIdToken()` works). Therefore, all Firestore reads/writes remain client-SDK under `firestore.rules`.
+- **Single-instance vs. Multi-instance Cloud Run**: Local atomic JSON files survive *process restarts* on a writable filesystem, NOT ephemeral container replacements or horizontal scaling across multiple Cloud Run instances. For global multi-instance quotas, proposals, dubbing ownership, and rate limiting, attach a shared external store (Redis / Upstash / Cloud Memorystore) or upgrade to Blaze tier to enable IAM-backed `firebase-admin` Firestore transactions.
+
+## 4. Client-Side Storage & Cross-Account Isolation (Audit 3)
+- `translationCache.ts` stores cached translations strictly under `tasksaathi:translation-cache:v2:<uid>`, purges the legacy unscoped `v1` key on load, ignores writes when unauthenticated, and clears in-memory state immediately on account switch or sign-out.
+- `missions.ts` (`missionMeta` and `captureInbox` offline drafts) validates `scopeId` against `^[a-zA-Z0-9_-]{1,128}$`, stores strictly under per-UID keys, and `App.tsx` clears all in-memory user-scoped state immediately when `onAuthStateChanged` detects a UID change or sign-out.
+- `i18n` (`tasksaathi:ui-language:v1`) stores only the non-sensitive UI language code (e.g., `en-IN`, `hi-IN`).
+
+## 5. Secret Security (Audit 4)
+- `SARVAM_API_KEY` is read exclusively on the backend via `server/sarvam/env.ts` (`process.env.SARVAM_API_KEY`), with placeholder/empty detection.
+- Zero `VITE_SARVAM*` variables, zero hardcoded secrets, zero raw key logging, and `/api/health` + `/api/integrations/sarvam/health` return booleans/categories only.
+- `firebase-applet-config.json` contains **public** Firebase Web SDK client configuration (safe to commit; security is enforced by `firestore.rules` and Firebase Auth).
+- `.gitignore` excludes `.env*` (keeping `!.env.example`), `.data/`, `*service-account*.json`, `*firebase-adminsdk*.json`, `*.pem`, and `*.key`.
+
+## 6. Dependency & Test Notes (Audit 5)
+- `npm audit --omit=dev` flags 1 transitive high-severity advisory (`speaker` DoS via `@sarvam/voice-agents-sdk`, no upstream fix available). `@sarvam/voice-agents-sdk` is intended for interactive voice sessions and is not fed untrusted server-side audio streams.
+- **Firestore Emulator limitation**: In the current build container, `java`/`javac` and `@firebase/rules-unit-testing` are not installed, so live Firestore Emulator rules tests cannot execute here. Static ESLint validation (`npx eslint firestore.rules`) and structural unit/security tests execute and pass; emulator tests should be executed in CI with Java 17+ and `@firebase/rules-unit-testing`.
+
+## 7. Security Test Matrix
+| # | Scenario | Expected Result | Guard |
+|---|---|---|---|
+| 1 | Cross-user task/slot `get` | `PERMISSION_DENIED` | `existing().ownerId == request.auth.uid` |
+| 2 | Blanket `list` without `ownerId` filter | `PERMISSION_DENIED` | `resource.data.ownerId == request.auth.uid` |
+| 3 | Owner spoofing on create | `PERMISSION_DENIED` | `data.ownerId == request.auth.uid` |
 | 4 | Owner hijack on update | `PERMISSION_DENIED` | `incoming().ownerId == existing().ownerId` |
-| 5 | Shadow field injection (`isAdmin: true`) | `PERMISSION_DENIED` | `keys().hasOnly(...)` + `affectedKeys().hasOnly(...)` |
-| 6 | Oversized title (5,000 chars) | `PERMISSION_DENIED` | `data.title.size() <= 160` |
-| 7 | Oversized/invalid document ID | `PERMISSION_DENIED` | `isValidId(id)` |
-| 8 | Unbounded subtasks (`> 25`) or malformed element at index `> 0` (e.g., `subtasks[5].extra = true`) | `PERMISSION_DENIED` | `isValidSubtaskList` checks indices `0..24` |
-| 9 | Client timestamp spoof (`Date.now()` instead of `serverTimestamp()`) | `PERMISSION_DENIED` | `createdAt == request.time` / `updatedAt == request.time` |
-| 10 | Cross-user PII read on `/users/{userA}` | `PERMISSION_DENIED` | `isOwner(userId)` + `allow list: if false` |
-| 11 | Unverified email write (`email_verified: false`) | `PERMISSION_DENIED` | `isVerifiedUser()` |
-| 12 | Update/tamper immutable `focusSessions` doc | `PERMISSION_DENIED` | `allow update: if false` |
-| 13 | Malicious `photoURL` (`javascript:alert(1)`) | `PERMISSION_DENIED` | `photoURL == '' \|\| photoURL.matches('^https://.*')` |
-| 14 | `reminderStatus: 'scheduled'` with empty `reminderTime` | `PERMISSION_DENIED` | `reminderStatus != 'scheduled' \|\| reminderTime.size() > 0` |
-| 15 | Daily plan with `availableEnd <= availableStart` or slot `scheduledEnd <= scheduledStart` | `PERMISSION_DENIED` | Lexicographical `HH:MM` comparison |
+| 5 | Shadow field injection | `PERMISSION_DENIED` | `keys().hasOnly(...)` + `affectedKeys().hasOnly(...)` |
+| 6 | Malformed intermediate `subtasks[1..23]`, `topics[1..23]`, or `steps[1..10]` | `PERMISSION_DENIED` | Exhaustive index validators |
+| 7 | Non-empty embedded `dailyPlans.slots` on create or mutated on update | `PERMISSION_DENIED` | `incoming().slots.size() == 0` / unchanged check |
+| 8 | Unregistered/post-restart unknown dubbing job access | `404 DUBBING_JOB_NOT_FOUND` | Fail-closed `assertDubbingJobOwnership` |
+| 9 | Foreign-user dubbing job or proposal access (including after restart) | `403 FORBIDDEN` | Persisted `ownerId` check |
+| 10 | Replayed approved/rejected agent proposal after restart | `409 PROPOSAL_ALREADY_RESOLVED` | Persisted proposal status |
+| 11 | Quota bypass attempt via server restart | Denied (`allowed: false`) | Persisted `quota-usage.json` |
+| 12 | Cross-account cached translation read | Cache miss (`null`) | UID-scoped `translationCache` + memory wipe |
+| 13 | Secret placeholder / empty value | Treated as unconfigured | `server/sarvam/env.ts` |

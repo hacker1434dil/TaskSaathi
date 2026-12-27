@@ -185,6 +185,16 @@ export async function fetchVoiceRuntimeAuthHeaders(): Promise<Record<string, str
   return getAuthHeader();
 }
 
+export async function notifyVoiceAgentSessionEnded(): Promise<void> {
+  try {
+    await agentFetch<{ ok: boolean }>('/api/agents/voice/session/end', {
+      method: 'POST',
+    });
+  } catch {
+    // Best-effort cleanup; server leases also expire automatically after max session duration.
+  }
+}
+
 // ---------- Safe Task Actions (Shared Tools & Confirmation Proposals) ----------
 
 export async function executeAgentTool(params: {

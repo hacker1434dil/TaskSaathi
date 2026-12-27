@@ -27,7 +27,7 @@
         },
         "ttsSpeaker": {
           "type": "string",
-          "enum": ["shubh_enhi_ads", "simran_en_customer", "kavya_hi_conversational", "ishita_hi_devotional"]
+          "enum": ["shubh_enhi_ads", "ishita_enhi_companion", "simran_en_customer", "kavya_hi_conversational", "ishita_hi_devotional", "shreya_hi_news"]
         },
         "ttsAutoSpeak": { "type": "boolean" },
         "theme": { "type": "string", "enum": ["light", "dark"] },
@@ -265,6 +265,25 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "jobId", "jobName", "mediaType", "sourceLanguage", "targetLanguages", "exportOptions", "status", "progress", "currentStep", "rightsAttested", "outputCount", "createdAt", "updatedAt"]
+    },
+    "PlanSlot": {
+      "title": "PlanSlot",
+      "description": "Individual daily plan slot stored in /dailyPlans/{planId}/slots/{slotId} with exhaustive step validation (indices 0..11).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "planId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "type": { "type": "string", "enum": ["task", "break"] },
+        "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+        "estimatedMinutes": { "type": "number" },
+        "scheduledStart": { "type": "string", "maxLength": 5, "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" },
+        "scheduledEnd": { "type": "string", "maxLength": 5, "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" },
+        "steps": { "type": "array", "description": "Bounded list of 0..12 non-empty step strings (1..240 chars); every index 0..11 validated in firestore.rules." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "planId", "title", "type", "priority", "estimatedMinutes", "scheduledStart", "scheduledEnd", "steps", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -282,7 +301,11 @@
     },
     "/dailyPlans/{planId}": {
       "schema": { "$ref": "DailyPlan" },
-      "description": "Accepted daily plans owned by the user."
+      "description": "Accepted daily plans owned by the user (new plans store slots in /slots subcollection with embedded slots == [])."
+    },
+    "/dailyPlans/{planId}/slots/{slotId}": {
+      "schema": { "$ref": "PlanSlot" },
+      "description": "Owner-isolated daily plan slots subcollection with exhaustive rules validation."
     },
     "/focusSessions/{sessionId}": {
       "schema": { "$ref": "FocusSession" },

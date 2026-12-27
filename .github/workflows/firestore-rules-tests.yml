@@ -1,0 +1,63 @@
+name: Firestore Security Rules Tests
+
+# Isolated CI check ONLY — never deploys rules and never touches production Firebase data.
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "firestore.rules"
+      - "firebase.json"
+      - "firebase-blueprint.json"
+      - "tests/firestore.rules.test.ts"
+      - "tests/security.test.ts"
+      - "tests/security-audit.test.ts"
+      - "package.json"
+      - ".github/workflows/firestore-rules-tests.yml"
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firestore-rules:
+    name: Firestore Emulator Rules & Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Java 21 (Temurin, Java 17+ compatible for Firebase Emulator)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Verify Java runtime
+        run: java -version
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Lint Firestore Security Rules (ESLint)
+        run: npm run test:rules:lint
+
+      - name: Run Firestore Emulator Suite rules tests (isolated demo-tasksaathi project)
+        run: npm run test:rules
+        env:
+          CI: "true"
+
+      - name: TypeScript type check
+        run: npm run lint
+
+      - name: Run unit & security audit tests
+        run: npm run test:unit

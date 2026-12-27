@@ -31,7 +31,12 @@ import {
   recordVerificationSuccess,
 } from './server/sarvam/health.ts';
 import {
+  getSarvamApiKey,
+  isSarvamApiKeyConfigured,
+} from './server/sarvam/env.ts';
+import {
   mapHttpStatusToCategory,
+  peekSafeErrorHint,
   SarvamApiError,
 } from './server/sarvam/httpClient.ts';
 import {
@@ -55,8 +60,11 @@ import {
   getVoiceAgentAnalytics,
   getVoiceAgentSessionConfig,
   getVoiceAgentsConfigSummary,
+  getVoiceAgentsFeatureStatus,
   listVoiceAgentDeployments,
+  releaseVoiceAgentSessionLease,
   requestVoiceAgentSignedWsUrl,
+  VOICE_AGENTS_SECURITY_ADVISORY,
 } from './server/sarvam/services/voiceAgentsService.ts';
 import {
   createDubbingJob,
@@ -96,6 +104,8 @@ import {
   resolveUserProposal,
   SAFE_AGENT_TOOL_NAMES,
 } from './server/sarvam/services/agentToolsService.ts';
+import { validateDeploymentModeOrThrow } from './server/sarvam/deploymentMode.ts';
+import { getStateStoreDiagnostics } from './server/sarvam/stateStore.ts';
 import {
   embedDocumentChunks,
   embedSearchQuery,
@@ -521,9 +531,7 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
 }
 
 function getSarvamKey(): string | null {
-  const key = process.env.SARVAM_API_KEY?.trim();
-  if (!key || key === 'MY_SARVAM_API_KEY') return null;
-  return key;
+  return getSarvamApiKey() || null;
 }
 
 function sendSarvamMissing(res: Response): void {
@@ -583,7 +591,11 @@ async function fetchSarvam(
     if (response.ok) {
       recordVerificationSuccess(productId);
     } else {
-      recordVerificationError(productId, mapHttpStatusToCategory(response.status));
+      const errorHint =
+        response.status === 401 || response.status === 403 || response.status === 429
+          ? await peekSafeErrorHint(response)
+          : '';
+      recordVerificationError(productId, mapHttpStatusToCategory(response.status, errorHint));
     }
     return response;
   } catch (err) {
@@ -927,11 +939,24 @@ app.use(express.json({ limit: '1mb' }));
 
 // Health endpoint reports config & auth verifier readiness only (never secrets or fake DB connectivity).
 app.get('/api/health', (_req: Request, res: Response) => {
+  const persistence = getStateStoreDiagnostics();
   res.json({
     status: 'ok',
-    sarvamConfigured: Boolean(getSarvamKey()),
+    sarvamConfigured: isSarvamApiKeyConfigured(),
+    voiceAgentsFeatureEnabled: getVoiceAgentsFeatureStatus().enabled,
     firebaseConfigPresent,
     firebaseAuthVerifierReady: Boolean(adminApp),
+    persistence: {
+      mode: persistence.mode,
+      backend: persistence.backend,
+      writable: persistence.writable,
+      durableAcrossRestarts: persistence.durableAcrossRestarts,
+      durableAcrossInstances: persistence.durableAcrossInstances,
+      cloudRunDetected: persistence.cloudRunDetected,
+      requiresUpgradeForAdminSdk: persistence.requiresUpgradeForAdminSdk,
+      lastErrorCode: persistence.lastErrorCode,
+      stores: persistence.stores,
+    },
     models: {
       llm: 'sarvam-105b',
       stt: 'saaras:v4',
@@ -2504,6 +2529,7 @@ app.get(
         orgId,
         workspaceId,
         appId,
+        ownerUid: req.uid,
         interactionType,
         version,
       });
@@ -2513,6 +2539,14 @@ app.get(
     }
   }
 );
+
+// Release the authenticated user's own active Voice Agent session lease on hangup/timeout
+app.post('/api/agents/voice/session/end', aiIpRateLimiter, requireAuth, (req: AuthedRequest, res: Response) => {
+  if (req.uid) {
+    releaseVoiceAgentSessionLease(req.uid);
+  }
+  res.json({ ok: true });
+});
 
 // Safe Task Actions tool registry & authenticated executor
 app.get('/api/agents/tools', aiIpRateLimiter, requireAuth, (_req: AuthedRequest, res: Response) => {
@@ -2977,6 +3011,13 @@ app.use('/api/*', (_req: Request, res: Response) => {
 });
 
 async function startServer() {
+  const deployment = validateDeploymentModeOrThrow();
+  if (deployment.cloudRunDetected && deployment.mode === 'demo') {
+    console.warn(
+      '[persistence] Cloud Run detected in DEMO MODE: local `.data/` files are ephemeral across restarts/instances. Do not treat them as permanent storage.'
+    );
+  }
+
   const distCandidates = [
     path.resolve(__dirname, 'dist'),
     path.resolve(process.cwd(), 'dist'),
@@ -3019,6 +3060,16 @@ async function startServer() {
     console.log(
       `TaskSaathi server listening on http://0.0.0.0:${port} (NODE_ENV=${process.env.NODE_ENV || 'unset'}, mode=${mode})`
     );
+    const voiceFeature = getVoiceAgentsFeatureStatus();
+    if (!voiceFeature.enabled) {
+      console.log(
+        `Voice Agents live runtime is disabled (${VOICE_AGENTS_SECURITY_ADVISORY} mitigation). Set VOICE_AGENTS_ENABLED=true only if you explicitly accept the upstream optional-dependency risk.`
+      );
+    } else if (process.env.TASKSAATHI_DEPLOYMENT_MODE?.trim().toLowerCase() === 'production' && voiceFeature.explicitOverride === 'true') {
+      console.warn(
+        `[SECURITY WARNING] VOICE_AGENTS_ENABLED=true overrides the production default while upstream advisory ${VOICE_AGENTS_SECURITY_ADVISORY} remains unpatched in optional dependency speaker@0.5.5.`
+      );
+    }
   });
 
   server.on('error', (err) => {

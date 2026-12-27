@@ -30,7 +30,16 @@ import {
   getTranslateMaxChars,
   translateText,
 } from '../server/sarvam/services/translateService.ts';
-import { SarvamApiError } from '../server/sarvam/httpClient.ts';
+import {
+  getMissingEnvVars,
+  getSarvamApiKey,
+  isPlaceholderSecret,
+  isSarvamApiKeyConfigured,
+} from '../server/sarvam/env.ts';
+import {
+  mapHttpStatusToCategory,
+  SarvamApiError,
+} from '../server/sarvam/httpClient.ts';
 
 import type { SarvamProductId } from '../server/sarvam/types.ts';
 
@@ -308,4 +317,36 @@ test('translateService enforces Mayura (1,000 chars) and Sarvam Translate (2,000
       err.statusCode === 400 &&
       err.code === 'TRANSLATE_INPUT_TOO_LONG'
   );
+});
+
+// ---------- 7. Shared Secret Validation & Error Classification ----------
+
+test('shared secret helpers reject empty/placeholder values and classify all 6 health states', () => {
+  const prevKey = process.env.SARVAM_API_KEY;
+  try {
+    for (const bad of ['', '   ', 'MY_SARVAM_API_KEY', 'YOUR_SARVAM_API_KEY', '<paste-key>', 'placeholder', 'REPLACE_WITH_KEY']) {
+      assert.equal(isPlaceholderSecret(bad), true, `Expected placeholder rejection for "${bad}"`);
+      process.env.SARVAM_API_KEY = bad;
+      assert.equal(getSarvamApiKey(), '');
+      assert.equal(isSarvamApiKeyConfigured(), false);
+      assert.deepEqual(getMissingEnvVars(['SARVAM_API_KEY']), ['SARVAM_API_KEY']);
+    }
+
+    process.env.SARVAM_API_KEY = 'sk_test_non_placeholder_value';
+    assert.equal(isPlaceholderSecret('sk_test_non_placeholder_value'), false);
+    assert.equal(isSarvamApiKeyConfigured(), true);
+    assert.deepEqual(getMissingEnvVars(['SARVAM_API_KEY']), []);
+
+    assert.equal(mapHttpStatusToCategory(401), 'auth_failed');
+    assert.equal(mapHttpStatusToCategory(403, '{"error":"forbidden"}'), 'auth_failed');
+    assert.equal(mapHttpStatusToCategory(402), 'insufficient_credits');
+    assert.equal(mapHttpStatusToCategory(429, '{"error":"insufficient credits"}'), 'insufficient_credits');
+    assert.equal(mapHttpStatusToCategory(403, '{"message":"quota exhausted"}'), 'insufficient_credits');
+    assert.equal(mapHttpStatusToCategory(429, '{"error":"too many requests"}'), 'rate_limited');
+    assert.equal(mapHttpStatusToCategory(503), 'upstream_unavailable');
+    assert.equal(mapHttpStatusToCategory(504), 'timeout');
+  } finally {
+    if (prevKey === undefined) delete process.env.SARVAM_API_KEY;
+    else process.env.SARVAM_API_KEY = prevKey;
+  }
 });

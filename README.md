@@ -161,12 +161,34 @@ In a **second terminal** while `npm run dev` is listening on port `3000` (or set
 npm run test:api
 ```
 
-### 5. Run TypeScript checks & Firestore rules ESLint
+### 5. Run TypeScript checks, Firestore rules ESLint & Emulator tests
+
+Static checks (no Java required):
 
 ```bash
 npm run lint
-npx eslint firestore.rules
+npm run test:rules:lint
 ```
+
+Isolated Firestore Emulator rules tests (**requires Java 17+ / 21 LTS**):
+
+```bash
+# Install Java 21 (Temurin) if not already installed, then verify:
+java -version
+
+# Run the full @firebase/rules-unit-testing suite against an isolated offline demo project
+# (never touches production data and never deploys rules):
+npm run test:rules
+```
+
+The emulator configuration lives in `firebase.json` (`127.0.0.1:8080`, `singleProjectMode: true`, `rules: "firestore.rules"`), and `tests/firestore.rules.test.ts` runs against `demo-tasksaathi` covering:
+- **Authentication:** unauthenticated and unverified-email denials, verified-user access, and `list` blocks on `users`/`userPreferences`.
+- **User isolation:** cross-user reads/writes/deletes, blanket `list` denials, `ownerId` spoofing prevention, and parent-plan ownership checks on child slots (including atomic `writeBatch` creation via `getAfter()`).
+- **Daily plans & slots subcollection:** empty parent `slots: []` requirement, embedded-slot mutation block, valid slot creation, inverted times, invalid types/estimates/IDs, and mismatched `planId`.
+- **Nested validation:** invalid intermediate indices across `subtasks` (`0..24`), `steps` (`0..11`), and `topics` (`0..24`), malformed fields, unexpected shadow fields, and oversized payloads.
+- **Updates & deletes:** atomic task complete/restore allowlists, owner-hijack denial, and append-only `focusSessions` enforcement.
+
+**Automated CI:** `.github/workflows/firestore-rules-tests.yml` runs on push/PR using **Temurin Java 21** + Node.js 22 to execute `test:rules:lint`, `test:rules`, `lint`, and `test:unit`. It uses read-only repository permissions and **never deploys rules or accesses production Firebase**.
 
 ### 6. Build the production frontend & start server
 
@@ -197,8 +219,8 @@ Copy `.env.example` to `.env` for local runs (never prefix private keys with `VI
 
 1. Client config lives in `firebase-applet-config.json` (`projectId`, `appId`, `apiKey`, `authDomain`, `firestoreDatabaseId`).
 2. `firebase-applet-config.json` stores the public Firebase Web API key needed by browser Auth/Firestore; restrict this key by HTTP referrer & Firebase APIs in Google Cloud Console. Never commit private `.env` files or service-account JSON keys.
-3. **Security Rules (`firestore.rules`):** Deploy updated rules via `firebase deploy --only firestore:rules` for collections `users`, `userPreferences`, `tasks`, `dailyPlans`, `focusSessions`, `reminders`, `documentSources`, `knowledgeChunks`, `studyCapsules`, and `dubbingJobs`. Every rule enforces email-verified `request.auth.uid == ownerId`.
-4. **Optional Firebase Emulator Suite:** Install Java 21+ and run `npx firebase emulators:start --only firestore,auth` (`FIRESTORE_EMULATOR_HOST=127.0.0.1:8080`) to test rules locally without touching production records.
+3. **Security Rules (`firestore.rules`):** Review and deploy updated rules manually via `firebase deploy --only firestore:rules` for collections `users`, `userPreferences`, `tasks`, `dailyPlans`, `dailyPlans/{planId}/slots`, `focusSessions`, `reminders`, `documentSources`, `knowledgeChunks`, `studyCapsules`, and `dubbingJobs`. Every rule enforces email-verified `request.auth.uid == ownerId`.
+4. **Isolated Firebase Emulator Suite:** Use `npm run test:rules` (Java 17+/21 required) for automated tests against `demo-tasksaathi`, or run `npx firebase emulators:start --only firestore,auth --project demo-tasksaathi` (`FIRESTORE_EMULATOR_HOST=127.0.0.1:8080`) for manual interactive testing without touching production records.
 
 ---
 
