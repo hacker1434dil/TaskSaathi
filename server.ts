@@ -53,19 +53,64 @@ import {
 } from './server/sarvam/services/documentAiService.ts';
 import {
   getVoiceAgentAnalytics,
+  getVoiceAgentSessionConfig,
   getVoiceAgentsConfigSummary,
   listVoiceAgentDeployments,
+  requestVoiceAgentSignedWsUrl,
 } from './server/sarvam/services/voiceAgentsService.ts';
 import {
   createDubbingJob,
   getDubbingExportStatus,
   getDubbingLiveStatus,
+  getDubbingLiveStatusNormalized,
   startDubbingJob,
+  uploadDubbingMediaForOwner,
 } from './server/sarvam/services/dubbingService.ts';
 import {
+  computeVerifiedWeeklyStats,
+  generateStudyCapsuleScript,
+  synthesizeStudyCapsuleAudio,
+} from './server/sarvam/services/studioService.ts';
+import {
+  ALLOWED_DUBBING_MIMES,
+  MAX_STUDIO_MEDIA_BYTES,
+  normalizeMediaMime,
+  validateDubbingMediaUpload,
+} from './src/lib/mediaValidation.ts';
+import {
+  createManagedAgentSchedule,
+  createManagedAgentSession,
+  getManagedAgentSessionMessages,
+  getManagedAgentsConfigSummary,
+  listManagedAgentApprovals,
   listManagedAgentConversations,
+  listManagedAgentSchedules,
   listManagedAgents,
+  resolveManagedAgentApproval,
+  runManagedAgentTurn,
+  triggerManagedAgentCron,
 } from './server/sarvam/services/managedAgentsService.ts';
+import {
+  executeSafeAgentTool,
+  listUserProposals,
+  resolveUserProposal,
+  SAFE_AGENT_TOOL_NAMES,
+} from './server/sarvam/services/agentToolsService.ts';
+import {
+  embedDocumentChunks,
+  embedSearchQuery,
+  evaluateCandidatesWithPrism,
+  extractFromDocAiJob,
+  extractStructuredIntelligenceFromPages,
+  generateMissionPlanFromIntelligence,
+  parsePlainTextToPages,
+} from './server/sarvam/services/documentIntelligenceService.ts';
+import {
+  chunkDocumentPages,
+  rankChunksBySimilarity,
+} from './src/lib/documentIntelligence.ts';
+import { verifySarvamProductConnection } from './server/sarvam/services/verificationService.ts';
+import { buildLanguageVerificationReport } from './src/lib/languageVerification.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -122,9 +167,11 @@ const SUPPORTED_LANGUAGES = [
 
 const VERIFIED_BULBUL_SPEAKERS = [
   'shubh_enhi_ads',
+  'ishita_enhi_companion',
   'simran_en_customer',
   'kavya_hi_conversational',
   'ishita_hi_devotional',
+  'shreya_hi_news',
 ] as const;
 
 const upload = multer({
@@ -132,8 +179,8 @@ const upload = multer({
   limits: {
     fileSize: MAX_AUDIO_BYTES, // 10 MB max for 30s audio clip
     files: 1,
-    fields: 10,
-    fieldSize: 64,
+    fields: 12,
+    fieldSize: 16 * 1024, // Supports JSON context/vocabulary/keyterms up to 16 KB
   },
   fileFilter: (_req, file, cb) => {
     const baseMime = normalizeMimeType(file.mimetype);
@@ -279,6 +326,7 @@ const ALLOWED_DOC_MIMES = new Set([
   'image/jpeg',
   'image/webp',
   'text/plain',
+  'text/markdown',
 ]);
 
 const docUpload = multer({
@@ -299,6 +347,29 @@ const docUpload = multer({
       ) as Error & { statusCode?: number; code?: string };
       err.statusCode = 415;
       err.code = 'UNSUPPORTED_DOCUMENT_TYPE';
+      cb(err);
+    }
+  },
+});
+
+const dubbingUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_STUDIO_MEDIA_BYTES,
+    files: 1,
+    fields: 12,
+    fieldSize: 256,
+  },
+  fileFilter: (_req, file, cb) => {
+    const baseMime = normalizeMediaMime(file.mimetype);
+    if (ALLOWED_DUBBING_MIMES.has(baseMime)) {
+      cb(null, true);
+    } else {
+      const err = new Error(
+        'Unsupported media format. Supported types: MP4, MOV, MKV, WebM, AVI, FLV, WMV, M4A, MP3, WAV.'
+      ) as Error & { statusCode?: number; code?: string };
+      err.statusCode = 415;
+      err.code = 'UNSUPPORTED_MEDIA_TYPE';
       cb(err);
     }
   },
@@ -784,6 +855,7 @@ const speakSchema = z.object({
   text: z.string().trim().min(1).max(1000),
   language_code: z.enum(SUPPORTED_LANGUAGES),
   speaker: z.enum(VERIFIED_BULBUL_SPEAKERS).optional().default('shubh_enhi_ads'),
+  pace: z.number().min(0.5).max(2.0).optional().default(1.0),
 });
 
 // Enforce non-overlapping sequential slots strictly within [availableStart, availableEnd].
@@ -1404,6 +1476,26 @@ app.post(
       formData.append('language_code', 'unknown');
     }
 
+    if (typeof req.body?.keyterms === 'string' && req.body.keyterms.trim()) {
+      try {
+        const parsedTerms = JSON.parse(req.body.keyterms);
+        if (Array.isArray(parsedTerms)) {
+          const cleanTerms = Array.from(
+            new Set(
+              parsedTerms
+                .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+                .map((t) => t.trim().slice(0, 64))
+            )
+          ).slice(0, 50);
+          if (cleanTerms.length > 0) {
+            formData.append('keyterms', JSON.stringify(cleanTerms));
+          }
+        }
+      } catch {
+        // Ignore malformed optional keyterms JSON
+      }
+    }
+
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 30_000);
 
@@ -1487,9 +1579,11 @@ app.post('/api/voice/speak', voiceIpRateLimiter, requireAuth, async (req: Authed
       body: JSON.stringify({
         text: input.text,
         language_code: input.language_code,
+        target_language_code: input.language_code,
         model: 'bulbul:v4-flash',
         speaker: input.speaker,
-        speech_sample_rate: 22050,
+        pace: input.pace,
+        speech_sample_rate: 24000,
         output_audio_codec: 'wav',
       }),
       signal: controller.signal,
@@ -1528,6 +1622,7 @@ app.post('/api/voice/speak', voiceIpRateLimiter, requireAuth, async (req: Authed
       mimeType: 'audio/wav',
       languageCode: input.language_code,
       speaker: input.speaker,
+      pace: input.pace,
     });
   } catch (err: unknown) {
     if (err instanceof Error && err.name === 'AbortError') {
@@ -1639,6 +1734,7 @@ const translateBodySchema = z.object({
   model: z.enum(['mayura:v1', 'sarvam-translate:v1']).default('mayura:v1'),
   mode: z.enum(['formal', 'modern-colloquial', 'classic-colloquial', 'code-mixed']).optional(),
   numeralsFormat: z.enum(['international', 'native']).optional(),
+  outputScript: z.enum(['fully-native', 'roman', 'spoken-form-in-native']).optional(),
 });
 
 const docAiOperationSchema = z.enum(['parse', 'extract', 'split', 'classify']);
@@ -1646,8 +1742,12 @@ const docAiOperationSchema = z.enum(['parse', 'extract', 'split', 'classify']);
 const dubbingCreateSchema = z.object({
   name: z.string().trim().min(1).max(120),
   sourceLanguage: z.string().trim().min(2).max(16),
-  targetLanguages: z.array(z.string().trim().min(2).max(16)).min(1).max(10),
+  targetLanguages: z.array(z.string().trim().min(2).max(16)).min(1).max(12),
   mediaType: z.enum(['video', 'audio']).optional(),
+  exportOptions: z.array(z.enum(['video', 'audio', 'audio_vocals', 'srt', 'vtt'])).min(1).max(5).optional(),
+  rightsAttested: z.literal(true),
+  voiceCloning: z.literal(false).optional(),
+  presetSpeaker: z.string().trim().min(1).max(64).optional(),
 });
 
 // Registry & Integration Health (read-only; makes zero upstream Sarvam API calls)
@@ -1666,6 +1766,49 @@ app.get('/api/integrations/sarvam/health', aiIpRateLimiter, requireAuth, (req: A
     usage,
   });
 });
+
+app.get('/api/integrations/sarvam/language-report', aiIpRateLimiter, requireAuth, (_req: AuthedRequest, res: Response) => {
+  res.json(buildLanguageVerificationReport());
+});
+
+const verifyProductParamsSchema = z.enum([
+  'chat_105b',
+  'stt_saaras_v4',
+  'tts_bulbul_v4',
+  'embeddings',
+  'decisions_prism',
+  'dictate',
+  'mayura',
+  'sarvam_translate',
+  'document_ai',
+  'voice_agents',
+  'studio_dubbing',
+  'managed_agents',
+]);
+
+app.post(
+  '/api/integrations/sarvam/verify/:productId',
+  aiIpRateLimiter,
+  requireAuth,
+  async (req: AuthedRequest, res: Response) => {
+    try {
+      const productId = verifyProductParamsSchema.parse(String(req.params.productId ?? ''));
+      if (!enforceQuota(req, res, 'standard')) return;
+      const result = await verifySarvamProductConnection(productId, req.uid);
+      if (result.setupRequired) {
+        res.status(400).json({
+          error: 'SETUP_REQUIRED',
+          message: result.probeSummary,
+          ...result,
+        });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      handleSarvamEcosystemError(res, err, 'Could not verify Sarvam integration.');
+    }
+  }
+);
 
 // Token Factory Embeddings API
 app.post('/api/integrations/sarvam/embeddings', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
@@ -1698,86 +1841,90 @@ app.post('/api/integrations/sarvam/decisions', aiIpRateLimiter, requireAuth, asy
   }
 });
 
-// Sarvam Dictate API
-app.post(
-  '/api/integrations/sarvam/dictate',
-  voiceIpRateLimiter,
-  requireAuth,
-  (req: AuthedRequest, res: Response, next: NextFunction) => {
-    upload.single('file')(req, res, (err: unknown) => {
-      if (err) {
-        const status = (err as { statusCode?: number }).statusCode;
-        const code = (err as { code?: string }).code;
-        res.status(code === 'LIMIT_FILE_SIZE' ? 413 : status ?? 400).json({
-          error: code || 'UPLOAD_ERROR',
-          message: err instanceof Error ? err.message : 'Invalid audio upload.',
-        });
-        return;
-      }
-      next();
-    });
-  },
-  async (req: AuthedRequest, res: Response) => {
-    try {
-      const file = req.file;
-      const rawDuration = req.body?.duration_seconds;
-      const durationSeconds =
-        typeof rawDuration === 'string' && rawDuration.trim() !== '' ? Number(rawDuration) : null;
-      const validation = validateAudioUpload({
-        bytes: file?.buffer,
-        mimetype: file?.mimetype,
-        durationSeconds,
+// Sarvam Dictate API (shared handler for /api/voice/dictate & /api/integrations/sarvam/dictate)
+const dictateUploadMiddleware = (req: AuthedRequest, res: Response, next: NextFunction) => {
+  upload.single('file')(req, res, (err: unknown) => {
+    if (err) {
+      const status = (err as { statusCode?: number }).statusCode;
+      const code = (err as { code?: string }).code;
+      res.status(code === 'LIMIT_FILE_SIZE' ? 413 : status ?? 400).json({
+        error: code || 'UPLOAD_ERROR',
+        message: err instanceof Error ? err.message : 'Invalid audio upload.',
       });
-      if (!validation.ok) {
-        res.status(validation.status).json({ error: validation.code, message: validation.message });
-        return;
-      }
-      if (!enforceQuota(req, res, 'media')) return;
-
-      const rawMode = typeof req.body?.mode === 'string' ? req.body.mode : undefined;
-      const mode = rawMode === 'codemix' || rawMode === 'translit' ? rawMode : undefined;
-      const languageCode =
-        typeof req.body?.language_code === 'string' &&
-        (SUPPORTED_LANGUAGES as readonly string[]).includes(req.body.language_code)
-          ? req.body.language_code
-          : undefined;
-      const context = typeof req.body?.context === 'string' ? req.body.context.slice(0, 400) : undefined;
-      const style = typeof req.body?.style === 'string' ? req.body.style.slice(0, 200) : undefined;
-      const outputRules =
-        typeof req.body?.output_rules === 'string' ? req.body.output_rules.slice(0, 300) : undefined;
-
-      let vocabulary: string[] | undefined;
-      if (typeof req.body?.vocabulary === 'string' && req.body.vocabulary.trim()) {
-        try {
-          const parsedVocab = JSON.parse(req.body.vocabulary);
-          if (Array.isArray(parsedVocab)) {
-            vocabulary = parsedVocab
-              .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-              .map((v) => v.trim().slice(0, 64))
-              .slice(0, 50);
-          }
-        } catch {
-          // Ignore malformed optional vocabulary JSON
-        }
-      }
-
-      const result = await dictateWithSarvam({
-        audioBytes: file!.buffer,
-        filename: sanitizeUploadFilename(file?.originalname, validation.format),
-        mimeType: validation.safeMime,
-        languageCode,
-        mode,
-        context,
-        style,
-        vocabulary,
-        outputRules,
-      });
-      res.json(result);
-    } catch (err) {
-      handleSarvamEcosystemError(res, err, 'Could not run dictation.');
+      return;
     }
+    next();
+  });
+};
+
+const handleDictateRequest = async (req: AuthedRequest, res: Response) => {
+  try {
+    const file = req.file;
+    const rawDuration = req.body?.duration_seconds;
+    const durationSeconds =
+      typeof rawDuration === 'string' && rawDuration.trim() !== '' ? Number(rawDuration) : null;
+    const validation = validateAudioUpload({
+      bytes: file?.buffer,
+      mimetype: file?.mimetype,
+      durationSeconds,
+    });
+    if (!validation.ok) {
+      res.status(validation.status).json({ error: validation.code, message: validation.message });
+      return;
+    }
+    if (!enforceQuota(req, res, 'media')) return;
+
+    const rawMode = typeof req.body?.mode === 'string' ? req.body.mode : undefined;
+    const mode = rawMode === 'codemix' || rawMode === 'translit' ? rawMode : undefined;
+    const languageCode =
+      typeof req.body?.language_code === 'string' &&
+      (SUPPORTED_LANGUAGES as readonly string[]).includes(req.body.language_code)
+        ? req.body.language_code
+        : 'auto';
+    const context = typeof req.body?.context === 'string' ? req.body.context.slice(0, 2000) : undefined;
+    const contextReference =
+      typeof req.body?.context_reference === 'string'
+        ? req.body.context_reference.slice(0, 2000)
+        : undefined;
+    const style = typeof req.body?.style === 'string' ? req.body.style.slice(0, 400) : undefined;
+    const outputRules =
+      typeof req.body?.output_rules === 'string' ? req.body.output_rules.slice(0, 400) : undefined;
+
+    let vocabulary: string[] | undefined;
+    if (typeof req.body?.vocabulary === 'string' && req.body.vocabulary.trim()) {
+      try {
+        const parsedVocab = JSON.parse(req.body.vocabulary);
+        if (Array.isArray(parsedVocab)) {
+          vocabulary = parsedVocab
+            .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+            .map((v) => v.trim().slice(0, 64))
+            .slice(0, 200);
+        }
+      } catch {
+        // Ignore malformed optional vocabulary JSON
+      }
+    }
+
+    const result = await dictateWithSarvam({
+      audioBytes: file!.buffer,
+      filename: sanitizeUploadFilename(file?.originalname, validation.format),
+      mimeType: validation.safeMime,
+      languageCode,
+      mode,
+      context,
+      contextReference,
+      style,
+      vocabulary,
+      outputRules,
+    });
+    res.json(result);
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not run dictation.');
   }
-);
+};
+
+app.post('/api/voice/dictate', voiceIpRateLimiter, requireAuth, dictateUploadMiddleware, handleDictateRequest);
+app.post('/api/integrations/sarvam/dictate', voiceIpRateLimiter, requireAuth, dictateUploadMiddleware, handleDictateRequest);
 
 // Mayura & Sarvam Translate API
 app.post('/api/integrations/sarvam/translate', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
@@ -1890,7 +2037,7 @@ app.post('/api/integrations/sarvam/dubbing/jobs', heavyJobIpRateLimiter, require
   try {
     const parsed = dubbingCreateSchema.parse(req.body);
     if (!enforceQuota(req, res, 'media')) return;
-    const created = await createDubbingJob(parsed);
+    const created = await createDubbingJob(parsed, req.uid);
     res.status(202).json(created);
   } catch (err) {
     handleSarvamEcosystemError(res, err, 'Could not create dubbing job.');
@@ -1901,7 +2048,7 @@ app.post('/api/integrations/sarvam/dubbing/jobs/:jobId/start', heavyJobIpRateLim
   try {
     const jobId = sanitizeSarvamPathId(String(req.params.jobId ?? ''), 'jobId');
     if (!enforceQuota(req, res, 'media')) return;
-    const started = await startDubbingJob(jobId);
+    const started = await startDubbingJob(jobId, req.uid);
     res.json(started);
   } catch (err) {
     handleSarvamEcosystemError(res, err, 'Could not start dubbing job.');
@@ -1911,7 +2058,7 @@ app.post('/api/integrations/sarvam/dubbing/jobs/:jobId/start', heavyJobIpRateLim
 app.get('/api/integrations/sarvam/dubbing/jobs/:jobId/status', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const jobId = sanitizeSarvamPathId(String(req.params.jobId ?? ''), 'jobId');
-    const status = await getDubbingLiveStatus(jobId);
+    const status = await getDubbingLiveStatus(jobId, req.uid);
     res.json(status);
   } catch (err) {
     handleSarvamEcosystemError(res, err, 'Could not fetch dubbing job status.');
@@ -1921,7 +2068,7 @@ app.get('/api/integrations/sarvam/dubbing/jobs/:jobId/status', aiIpRateLimiter, 
 app.get('/api/integrations/sarvam/dubbing/jobs/:jobId/exports', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const jobId = sanitizeSarvamPathId(String(req.params.jobId ?? ''), 'jobId');
-    const exports = await getDubbingExportStatus(jobId);
+    const exports = await getDubbingExportStatus(jobId, req.uid);
     res.json(exports);
   } catch (err) {
     handleSarvamEcosystemError(res, err, 'Could not fetch dubbing exports.');
@@ -1951,6 +2098,870 @@ app.get('/api/integrations/sarvam/managed-agents/conversations', aiIpRateLimiter
   }
 });
 
+// =====================================================================
+// Document-to-Mission Intelligence Pipeline Routes
+// =====================================================================
+
+const docTypeEnumSchema = z.enum([
+  'syllabus',
+  'assignment',
+  'timetable',
+  'exam_schedule',
+  'project',
+  'meeting_notes',
+  'study_material',
+  'other',
+]);
+
+const docLanguageSchema = z.enum(SUPPORTED_LANGUAGES).default('en-IN');
+
+const docExtractTextSchema = z.object({
+  text: z.string().trim().min(10).max(24_000),
+  filename: z.string().trim().min(1).max(160).default('notes.txt'),
+  todayDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  language: docLanguageSchema,
+  hintDocType: docTypeEnumSchema.optional(),
+});
+
+const docExtractJobSchema = z.object({
+  filename: z.string().trim().min(1).max(160).default('document.pdf'),
+  todayDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  language: docLanguageSchema,
+  hintDocType: docTypeEnumSchema.optional(),
+});
+
+const docEmbedSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        title: z.string().trim().min(1).max(160),
+        text: z.string().trim().min(1).max(1500),
+        pageNumber: z.number().int().min(0).max(500).default(1),
+        chunkIndex: z.number().int().min(0).max(500).default(0),
+      })
+    )
+    .min(1)
+    .max(40),
+});
+
+const docSearchSchema = z.object({
+  query: z.string().trim().min(2).max(500),
+  topK: z.number().int().min(1).max(12).default(6),
+  chunks: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(128),
+        ownerId: z.string().min(1).max(128),
+        sourceId: z.string().min(1).max(128),
+        sourceTitle: z.string().min(1).max(160),
+        sourceKind: z.enum(['document', 'task', 'note', 'mission_summary']),
+        pageNumber: z.number().int().min(0).max(500),
+        text: z.string().min(1).max(1500),
+        embedding: z.array(z.number()).max(768),
+      })
+    )
+    .max(300),
+});
+
+const docPrismSchema = z.object({
+  todayDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  workdayStart: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  workdayEnd: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  existingTaskTitles: z.array(z.string().max(160)).max(50).default([]),
+  candidates: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(128),
+        title: z.string().trim().min(1).max(160),
+        description: z.string().max(800).default(''),
+        dueDate: z.string().max(20).default(''),
+        estimatedMinutes: z.number().min(5).max(480).default(45),
+        category: z.string().max(40).default('Study'),
+      })
+    )
+    .min(1)
+    .max(12),
+});
+
+const docMissionPlanSchema = z.object({
+  targetDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  availableStart: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  availableEnd: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  breakMinutes: z.number().int().min(0).max(60).default(10),
+  language: docLanguageSchema,
+  approvedTasks: z
+    .array(
+      z.object({
+        title: z.string().trim().min(1).max(160),
+        priority: z.enum(['high', 'medium', 'low']).default('medium'),
+        dueDate: z.string().max(20).default(''),
+        estimatedMinutes: z.number().min(5).max(480).default(45),
+        requiredAction: z.string().max(400).default(''),
+        prismNote: z.string().max(300).optional(),
+      })
+    )
+    .min(1)
+    .max(25),
+  semanticContext: z
+    .array(
+      z.object({
+        sourceTitle: z.string().max(160),
+        pageNumber: z.number().int().min(0).max(500),
+        text: z.string().max(1500),
+      })
+    )
+    .max(10)
+    .default([]),
+});
+
+// 1. Upload document -> submits async Sarvam Document AI v1 job (or parses plain text synchronously)
+app.post(
+  '/api/doc-intelligence/upload',
+  heavyJobIpRateLimiter,
+  requireAuth,
+  (req: AuthedRequest, res: Response, next: NextFunction) => {
+    docUpload.single('file')(req, res, (err: unknown) => {
+      if (err) {
+        const status = (err as { statusCode?: number }).statusCode;
+        const code = (err as { code?: string }).code;
+        res.status(code === 'LIMIT_FILE_SIZE' ? 413 : status ?? 400).json({
+          error: code || 'UPLOAD_ERROR',
+          message: err instanceof Error ? err.message : 'Invalid document upload.',
+        });
+        return;
+      }
+      next();
+    });
+  },
+  async (req: AuthedRequest, res: Response) => {
+    try {
+      const file = req.file;
+      if (!file || file.buffer.length === 0) {
+        res.status(400).json({
+          error: 'MISSING_DOCUMENT',
+          message: 'Please choose a PDF, image (PNG/JPEG/WebP), or text/markdown file.',
+        });
+        return;
+      }
+
+      const safeMime = normalizeMimeType(file.mimetype);
+      const safeFilename =
+        path.basename(file.originalname || 'document').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) ||
+        'document';
+
+      // Plain text and markdown can be parsed immediately with page markers preserved.
+      if (safeMime === 'text/plain' || safeMime === 'text/markdown') {
+        const rawText = file.buffer.toString('utf-8');
+        const pages = parsePlainTextToPages(rawText);
+        if (pages.length === 0) {
+          res.status(422).json({
+            error: 'EMPTY_DOCUMENT',
+            message: 'The uploaded text file is empty.',
+          });
+          return;
+        }
+        res.status(200).json({
+          mode: 'text_ready',
+          filename: safeFilename,
+          pages,
+          chunks: chunkDocumentPages(pages),
+        });
+        return;
+      }
+
+      if (!enforceQuota(req, res, 'doc')) return;
+      const operationRaw = typeof req.body?.operation === 'string' ? req.body.operation : 'parse';
+      const operation = docAiOperationSchema.parse(operationRaw);
+      const languageCode =
+        typeof req.body?.language_code === 'string' && /^[a-z]{2,3}-[A-Z]{2}$/.test(req.body.language_code)
+          ? req.body.language_code
+          : 'en-IN';
+
+      const job = await createDocAiJob({
+        operation,
+        fileBytes: file.buffer,
+        filename: safeFilename,
+        mimeType: safeMime,
+        languageCode,
+      });
+
+      res.status(202).json({
+        mode: 'doc_ai_job',
+        jobId: job.jobId,
+        status: job.status,
+        operation: job.operation,
+        filename: safeFilename,
+      });
+    } catch (err) {
+      handleSarvamEcosystemError(res, err, 'Could not submit document for processing.');
+    }
+  }
+);
+
+// 2. Poll Document AI job status
+app.get('/api/doc-intelligence/jobs/:jobId/status', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const jobId = sanitizeSarvamPathId(String(req.params.jobId ?? ''), 'jobId');
+    const status = await getDocAiJobStatus(jobId);
+    res.json(status);
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not check Document AI job status.');
+  }
+});
+
+// 3. Extract structured mission intelligence from a completed Document AI job
+app.post('/api/doc-intelligence/jobs/:jobId/extract', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const jobId = sanitizeSarvamPathId(String(req.params.jobId ?? ''), 'jobId');
+    const parsed = docExtractJobSchema.parse(req.body);
+    if (!enforceQuota(req, res, 'standard')) return;
+    const extraction = await extractFromDocAiJob({
+      jobId,
+      ...parsed,
+    });
+    const chunks = chunkDocumentPages(extraction.pages);
+    res.json({ extraction, chunks });
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not extract missions from document job results.');
+  }
+});
+
+// 4. Extract structured mission intelligence directly from text/markdown pages
+app.post('/api/doc-intelligence/extract-text', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const parsed = docExtractTextSchema.parse(req.body);
+    if (!enforceQuota(req, res, 'standard')) return;
+    const pages = parsePlainTextToPages(parsed.text);
+    const extraction = await extractStructuredIntelligenceFromPages({
+      pages,
+      filename: parsed.filename,
+      todayDate: parsed.todayDate,
+      language: parsed.language,
+      hintDocType: parsed.hintDocType,
+    });
+    const chunks = chunkDocumentPages(extraction.pages);
+    res.json({ extraction, chunks });
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not extract missions from the provided text.');
+  }
+});
+
+// 5. Embed approved chunks via EmbeddingGemma 2 (POST /v2/embeddings)
+app.post('/api/doc-intelligence/embeddings', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const parsed = docEmbedSchema.parse(req.body);
+    if (!enforceQuota(req, res, 'standard')) return;
+    const { model, vectors } = await embedDocumentChunks(parsed.items);
+    res.json({
+      model,
+      vectors,
+      count: vectors.length,
+    });
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not generate semantic embeddings.');
+  }
+});
+
+// 6. Semantic search strictly enforcing caller ownerId isolation
+app.post('/api/doc-intelligence/search', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const parsed = docSearchSchema.parse(req.body);
+    const callerUid = req.uid;
+    if (!callerUid) {
+      res.status(401).json({ error: 'UNAUTHORIZED', message: 'Authentication required.' });
+      return;
+    }
+    if (!enforceQuota(req, res, 'standard')) return;
+
+    // Strictly discard any chunk that does not match the authenticated caller UID.
+    const ownedChunks = parsed.chunks.filter((c) => c.ownerId === callerUid);
+    if (ownedChunks.length === 0) {
+      res.json({ query: parsed.query, hits: [] });
+      return;
+    }
+
+    const queryEmbedding = await embedSearchQuery(parsed.query);
+    const hits = rankChunksBySimilarity(queryEmbedding, ownedChunks, {
+      ownerId: callerUid,
+      topK: parsed.topK,
+      minScore: 0.1,
+    });
+    res.json({ query: parsed.query, hits });
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not search semantic memory.');
+  }
+});
+
+// 7. Sarvam Prism Priority Engine (POST /v2/systemone, sarvam-prism)
+app.post('/api/doc-intelligence/prism-evaluate', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const parsed = docPrismSchema.parse(req.body);
+    if (!enforceQuota(req, res, 'standard')) return;
+    const evaluations = await evaluateCandidatesWithPrism(parsed);
+    res.json({ evaluations });
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not run Prism priority evaluation.');
+  }
+});
+
+// 8. Sarvam 105B Mission Plan Generation (capped strictly to available working hours)
+app.post('/api/doc-intelligence/generate-plan', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const parsed = docMissionPlanSchema.parse(req.body);
+    if (!enforceQuota(req, res, 'standard')) return;
+    const plan = await generateMissionPlanFromIntelligence(parsed);
+    res.json({ plan });
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not generate mission plan.');
+  }
+});
+
+// =====================================================================
+// Talk Mode (Voice Agents), Safe Task Tools & Mission Operator Routes
+// =====================================================================
+
+const safeAgentToolExecuteSchema = z.object({
+  toolName: z.enum([
+    'getTodayTasks',
+    'getUpcomingDeadlines',
+    'searchUserDocuments',
+    'generateDailyPlan',
+    'createTaskDraft',
+    'proposeScheduleChange',
+    'getProgressSummary',
+  ]),
+  args: z.record(z.string(), z.unknown()).optional().default({}),
+  context: z.unknown().optional(),
+});
+
+const proposalResolveSchema = z.object({
+  decision: z.enum(['approve', 'reject']),
+});
+
+const operatorCreateSessionSchema = z.object({
+  title: z.string().trim().min(2).max(140).optional().default('Mission Operator Session'),
+  workflow: z
+    .enum(['weekly_review', 'conflict_audit', 'two_hour_triage', 'doc_to_week', 'custom'])
+    .optional()
+    .default('weekly_review'),
+});
+
+const operatorTurnSchema = z.object({
+  prompt: z.string().trim().min(2).max(4000),
+  context: z.unknown().optional(),
+});
+
+const operatorApprovalResolveSchema = z.object({
+  decision: z.enum(['approve', 'edit', 'deny']),
+  editedArguments: z.record(z.string(), z.unknown()).optional(),
+});
+
+const operatorScheduleCreateSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  cronExpression: z.string().trim().min(5).max(80),
+  timezone: z.string().trim().min(2).max(64).default('Asia/Kolkata'),
+  promptTemplate: z.string().trim().min(5).max(2000),
+  overlapPolicy: z.enum(['skip', 'buffer_one', 'allow']).default('skip'),
+  maxRuntimeSec: z.number().int().min(30).max(1800).default(300),
+});
+
+// Voice Agents config (never exposes SARVAM_API_KEY)
+app.get('/api/agents/voice/status', aiIpRateLimiter, requireAuth, (_req: AuthedRequest, res: Response) => {
+  const health = getVoiceAgentsConfigSummary();
+  const session = getVoiceAgentSessionConfig();
+  res.json({
+    ...session,
+    orgConfigured: health.orgConfigured,
+    workspaceConfigured: health.workspaceConfigured,
+    agentIdConfigured: health.agentIdConfigured,
+    apiKeyConfigured: Boolean(health.apiKeyConfigured),
+  });
+});
+
+// Server-side proxy for @sarvam/voice-agents-sdk signed WebSocket URL request
+app.get(
+  '/api/agents/voice/runtime/orgs/:orgId/workspaces/:workspaceId/apps/:appId/url',
+  aiIpRateLimiter,
+  requireAuth,
+  async (req: AuthedRequest, res: Response) => {
+    try {
+      if (!enforceQuota(req, res, 'agent')) return;
+      const orgId = sanitizeSarvamPathId(String(req.params.orgId ?? ''), 'orgId');
+      const workspaceId = sanitizeSarvamPathId(String(req.params.workspaceId ?? ''), 'workspaceId');
+      const appId = sanitizeSarvamPathId(String(req.params.appId ?? ''), 'appId');
+      const interactionTypeRaw = req.query.interaction_type;
+      const interactionType =
+        interactionTypeRaw === 'call' || interactionTypeRaw === 'text'
+          ? interactionTypeRaw
+          : undefined;
+      const versionNum = typeof req.query.version === 'string' ? Number(req.query.version) : undefined;
+      const version =
+        versionNum !== undefined && Number.isInteger(versionNum) && versionNum > 0
+          ? versionNum
+          : undefined;
+
+      const signed = await requestVoiceAgentSignedWsUrl({
+        orgId,
+        workspaceId,
+        appId,
+        interactionType,
+        version,
+      });
+      res.json(signed);
+    } catch (err) {
+      handleSarvamEcosystemError(res, err, 'Could not initialize live voice agent session.');
+    }
+  }
+);
+
+// Safe Task Actions tool registry & authenticated executor
+app.get('/api/agents/tools', aiIpRateLimiter, requireAuth, (_req: AuthedRequest, res: Response) => {
+  res.json({
+    tools: SAFE_AGENT_TOOL_NAMES,
+    policies: {
+      getTodayTasks: 'read_only',
+      getUpcomingDeadlines: 'read_only',
+      searchUserDocuments: 'read_only',
+      getProgressSummary: 'read_only',
+      generateDailyPlan: 'requires_confirmation',
+      createTaskDraft: 'requires_confirmation',
+      proposeScheduleChange: 'requires_confirmation',
+    },
+  });
+});
+
+app.post('/api/agents/tools/execute', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const uid = req.uid;
+    if (!uid) {
+      res.status(401).json({ error: 'AUTH_REQUIRED', message: 'Authentication required.' });
+      return;
+    }
+    const parsed = safeAgentToolExecuteSchema.parse(req.body);
+    if (parsed.toolName === 'generateDailyPlan' && !enforceQuota(req, res, 'standard')) return;
+
+    const result = await executeSafeAgentTool({
+      authenticatedUid: uid,
+      toolName: parsed.toolName,
+      rawArgs: parsed.args,
+      rawContext: parsed.context,
+    });
+    res.json(result);
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not execute requested assistant tool.');
+  }
+});
+
+app.get('/api/agents/proposals', aiIpRateLimiter, requireAuth, (req: AuthedRequest, res: Response) => {
+  const uid = req.uid;
+  if (!uid) {
+    res.status(401).json({ error: 'AUTH_REQUIRED', message: 'Authentication required.' });
+    return;
+  }
+  res.json({ proposals: listUserProposals(uid) });
+});
+
+app.post(
+  '/api/agents/proposals/:proposalId/resolve',
+  aiIpRateLimiter,
+  requireAuth,
+  (req: AuthedRequest, res: Response) => {
+    try {
+      const uid = req.uid;
+      if (!uid) {
+        res.status(401).json({ error: 'AUTH_REQUIRED', message: 'Authentication required.' });
+        return;
+      }
+      const proposalId = sanitizeSarvamPathId(String(req.params.proposalId ?? ''), 'proposalId');
+      const parsed = proposalResolveSchema.parse(req.body);
+      const updated = resolveUserProposal({
+        authenticatedUid: uid,
+        proposalId,
+        decision: parsed.decision,
+      });
+      res.json({ proposal: updated });
+    } catch (err) {
+      handleSarvamEcosystemError(res, err, 'Could not resolve action proposal.');
+    }
+  }
+);
+
+// Managed Agents / CoWork Mission Operator routes
+app.get('/api/agents/operator/status', aiIpRateLimiter, requireAuth, (_req: AuthedRequest, res: Response) => {
+  res.json(getManagedAgentsConfigSummary());
+});
+
+app.get('/api/agents/operator/sessions', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!enforceQuota(req, res, 'agent')) return;
+    const limitRaw = typeof req.query.limit === 'string' ? Number(req.query.limit) : 20;
+    const limit = Number.isFinite(limitRaw) ? limitRaw : 20;
+    const data = await listManagedAgentConversations(limit);
+    res.json(data);
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not fetch Mission Operator sessions.');
+  }
+});
+
+app.post('/api/agents/operator/sessions', heavyJobIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const uid = req.uid;
+    if (!uid) {
+      res.status(401).json({ error: 'AUTH_REQUIRED', message: 'Authentication required.' });
+      return;
+    }
+    if (!enforceQuota(req, res, 'agent')) return;
+    const parsed = operatorCreateSessionSchema.parse(req.body ?? {});
+    const session = await createManagedAgentSession({
+      ownerId: uid,
+      title: parsed.title,
+      workflow: parsed.workflow,
+    });
+    res.status(201).json(session);
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not create Mission Operator session.');
+  }
+});
+
+app.get(
+  '/api/agents/operator/sessions/:conversationId',
+  aiIpRateLimiter,
+  requireAuth,
+  async (req: AuthedRequest, res: Response) => {
+    try {
+      const conversationId = sanitizeSarvamPathId(String(req.params.conversationId ?? ''), 'conversationId');
+      const [messages, approvals] = await Promise.all([
+        getManagedAgentSessionMessages(conversationId),
+        listManagedAgentApprovals(conversationId).catch(() => ({ approvals: [] })),
+      ]);
+      res.json({ conversationId, messages, approvals });
+    } catch (err) {
+      handleSarvamEcosystemError(res, err, 'Could not fetch Mission Operator session details.');
+    }
+  }
+);
+
+app.post(
+  '/api/agents/operator/sessions/:conversationId/turns',
+  aiIpRateLimiter,
+  requireAuth,
+  async (req: AuthedRequest, res: Response) => {
+    try {
+      const uid = req.uid;
+      if (!uid) {
+        res.status(401).json({ error: 'AUTH_REQUIRED', message: 'Authentication required.' });
+        return;
+      }
+      if (!enforceQuota(req, res, 'agent')) return;
+      const conversationId = sanitizeSarvamPathId(String(req.params.conversationId ?? ''), 'conversationId');
+      const parsed = operatorTurnSchema.parse(req.body);
+
+      // Build read-only snapshot using safe authenticated tools so the agent never sees foreign data
+      const [todayRes, deadlinesRes, progressRes] = await Promise.all([
+        executeSafeAgentTool({
+          authenticatedUid: uid,
+          toolName: 'getTodayTasks',
+          rawContext: parsed.context,
+        }),
+        executeSafeAgentTool({
+          authenticatedUid: uid,
+          toolName: 'getUpcomingDeadlines',
+          rawContext: parsed.context,
+        }),
+        executeSafeAgentTool({
+          authenticatedUid: uid,
+          toolName: 'getProgressSummary',
+          rawContext: parsed.context,
+        }),
+      ]);
+
+      const scopedSummary = [
+        todayRes.summary,
+        deadlinesRes.summary,
+        progressRes.summary,
+        `Today tasks: ${JSON.stringify((todayRes.data.tasks as unknown[]) ?? []).slice(0, 1800)}`,
+        `Upcoming deadlines: ${JSON.stringify((deadlinesRes.data.deadlines as unknown[]) ?? []).slice(0, 1800)}`,
+      ].join('\n');
+
+      const turn = await runManagedAgentTurn({
+        ownerId: uid,
+        conversationId,
+        prompt: parsed.prompt,
+        scopedSummary,
+      });
+      res.json(turn);
+    } catch (err) {
+      handleSarvamEcosystemError(res, err, 'Could not execute Mission Operator turn.');
+    }
+  }
+);
+
+app.post(
+  '/api/agents/operator/approvals/:approvalId',
+  aiIpRateLimiter,
+  requireAuth,
+  async (req: AuthedRequest, res: Response) => {
+    try {
+      if (!enforceQuota(req, res, 'agent')) return;
+      const approvalId = sanitizeSarvamPathId(String(req.params.approvalId ?? ''), 'approvalId');
+      const parsed = operatorApprovalResolveSchema.parse(req.body);
+      const updated = await resolveManagedAgentApproval({
+        approvalId,
+        decision: parsed.decision,
+        editedArguments: parsed.editedArguments,
+      });
+      res.json(updated);
+    } catch (err) {
+      handleSarvamEcosystemError(res, err, 'Could not resolve Mission Operator approval.');
+    }
+  }
+);
+
+app.get('/api/agents/operator/schedules', aiIpRateLimiter, requireAuth, async (_req: AuthedRequest, res: Response) => {
+  try {
+    const schedules = await listManagedAgentSchedules();
+    res.json(schedules);
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not fetch Mission Operator schedules.');
+  }
+});
+
+app.post('/api/agents/operator/schedules', heavyJobIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!enforceQuota(req, res, 'agent')) return;
+    const parsed = operatorScheduleCreateSchema.parse(req.body);
+    const created = await createManagedAgentSchedule(parsed);
+    res.status(201).json(created);
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not create Mission Operator schedule.');
+  }
+});
+
+app.post(
+  '/api/agents/operator/schedules/:cronId/trigger',
+  heavyJobIpRateLimiter,
+  requireAuth,
+  async (req: AuthedRequest, res: Response) => {
+    try {
+      if (!enforceQuota(req, res, 'agent')) return;
+      const cronId = sanitizeSarvamPathId(String(req.params.cronId ?? ''), 'cronId');
+      const result = await triggerManagedAgentCron(cronId);
+      res.json(result);
+    } catch (err) {
+      handleSarvamEcosystemError(res, err, 'Could not trigger Mission Operator schedule.');
+    }
+  }
+);
+
+// =====================================================================
+// Study Capsule & Progress Studio API (`/api/studio/*`)
+// =====================================================================
+
+const studioCapsuleScriptSchema = z.object({
+  sourceKind: z.enum(['topic', 'mission', 'document', 'weekly_story']),
+  sourceTitle: z.string().trim().min(1).max(160),
+  sourceContext: z.string().trim().max(4000).default(''),
+  language: z.enum(SUPPORTED_LANGUAGES).default('en-IN'),
+  tone: z.enum(['concise', 'storytelling', 'exam_revision']).optional(),
+  tasks: z
+    .array(
+      z.object({
+        id: z.string().max(128),
+        title: z.string().max(160),
+        status: z.enum(['pending', 'completed']),
+        category: z.enum(['Study', 'Work', 'Personal', 'Health', 'Other']),
+        dueDate: z.string().max(16).default(''),
+        dueTime: z.string().max(8).default(''),
+        completedDateKey: z.string().max(16).default(''),
+      })
+    )
+    .max(250)
+    .optional(),
+  focusSessions: z
+    .array(
+      z.object({
+        mode: z.enum(['focus', 'short_break', 'long_break']),
+        completedMinutes: z.number().min(0).max(180),
+        dateKey: z.string().max(16),
+      })
+    )
+    .max(300)
+    .optional(),
+  documentsCount: z.number().int().min(0).max(500).optional(),
+});
+
+const studioCapsuleAudioSchema = z.object({
+  scriptText: z.string().trim().min(1).max(4000),
+  language: z.enum(SUPPORTED_LANGUAGES).default('en-IN'),
+  speaker: z.enum([
+    'shubh_enhi_ads',
+    'ishita_enhi_companion',
+    'simran_en_customer',
+    'kavya_hi_conversational',
+    'ishita_hi_devotional',
+    'shreya_hi_news',
+  ]).default('shubh_enhi_ads'),
+  pace: z.number().min(0.5).max(2.0).optional(),
+});
+
+const dubbingUploadMiddleware = (req: AuthedRequest, res: Response, next: NextFunction) => {
+  dubbingUpload.single('file')(req, res, (err: unknown) => {
+    if (err) {
+      const status = (err as { statusCode?: number }).statusCode;
+      const code = (err as { code?: string }).code;
+      res.status(code === 'LIMIT_FILE_SIZE' ? 413 : status ?? 400).json({
+        error: code || 'UPLOAD_ERROR',
+        message: err instanceof Error ? err.message : 'Invalid media upload.',
+      });
+      return;
+    }
+    next();
+  });
+};
+
+app.post('/api/studio/capsules/script', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const parsed = studioCapsuleScriptSchema.parse(req.body);
+    if (!enforceQuota(req, res, 'standard')) return;
+
+    const weeklyStats =
+      parsed.sourceKind === 'weekly_story'
+        ? computeVerifiedWeeklyStats({
+            tasks: parsed.tasks ?? [],
+            focusSessions: parsed.focusSessions ?? [],
+            documentsCount: parsed.documentsCount ?? 0,
+          })
+        : undefined;
+
+    if (parsed.sourceKind !== 'weekly_story' && !parsed.sourceContext.trim()) {
+      res.status(400).json({
+        error: 'MISSING_CONTEXT',
+        message: 'Provide a topic description, mission note, or document summary to generate a script.',
+      });
+      return;
+    }
+
+    const result = await generateStudyCapsuleScript({
+      sourceKind: parsed.sourceKind,
+      sourceTitle: parsed.sourceTitle,
+      sourceContext: parsed.sourceContext,
+      language: parsed.language,
+      tone: parsed.tone,
+      weeklyStats,
+    });
+
+    res.json({
+      ...result,
+      weeklyStats: weeklyStats ?? null,
+    });
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not generate Study Capsule script.');
+  }
+});
+
+app.post('/api/studio/capsules/audio', voiceIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const parsed = studioCapsuleAudioSchema.parse(req.body);
+    if (!enforceQuota(req, res, 'media')) return;
+    const result = await synthesizeStudyCapsuleAudio(parsed);
+    res.json(result);
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not synthesize Study Capsule narration audio.');
+  }
+});
+
+app.post('/api/studio/dubbing/jobs', heavyJobIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const parsed = dubbingCreateSchema.parse(req.body);
+    if (!enforceQuota(req, res, 'media')) return;
+    const created = await createDubbingJob(parsed, req.uid);
+    res.status(202).json(created);
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not create Content Studio dubbing job.');
+  }
+});
+
+app.post(
+  '/api/studio/dubbing/jobs/:jobId/upload',
+  heavyJobIpRateLimiter,
+  requireAuth,
+  dubbingUploadMiddleware,
+  async (req: AuthedRequest, res: Response) => {
+    try {
+      const uid = req.uid;
+      if (!uid) {
+        res.status(401).json({ error: 'UNAUTHORIZED', message: 'Authentication required.' });
+        return;
+      }
+      const jobId = sanitizeSarvamPathId(String(req.params.jobId ?? ''), 'jobId');
+      if (req.body?.rightsAttested !== 'true') {
+        res.status(400).json({
+          error: 'RIGHTS_ATTESTATION_REQUIRED',
+          message: 'You must confirm ownership or permission to localize this media before uploading.',
+        });
+        return;
+      }
+
+      const file = req.file;
+      const validation = validateDubbingMediaUpload({
+        bytes: file?.buffer,
+        mimetype: file?.mimetype,
+        filename: file?.originalname,
+      });
+      if (!validation.ok) {
+        res.status(validation.status).json({ error: validation.code, message: validation.message });
+        return;
+      }
+
+      const uploaded = await uploadDubbingMediaForOwner({
+        ownerId: uid,
+        jobId,
+        bytes: new Uint8Array(file!.buffer),
+        contentType: validation.safeMime,
+      });
+      res.json({
+        ...uploaded,
+        format: validation.format,
+        mediaType: validation.mediaType,
+        safeFilename: validation.safeFilename,
+      });
+    } catch (err) {
+      handleSarvamEcosystemError(res, err, 'Could not upload media to Content Studio.');
+    }
+  }
+);
+
+app.post('/api/studio/dubbing/jobs/:jobId/start', heavyJobIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const jobId = sanitizeSarvamPathId(String(req.params.jobId ?? ''), 'jobId');
+    if (!enforceQuota(req, res, 'media')) return;
+    const started = await startDubbingJob(jobId, req.uid);
+    res.json(started);
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not start Content Studio dubbing job.');
+  }
+});
+
+app.get('/api/studio/dubbing/jobs/:jobId/status', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const jobId = sanitizeSarvamPathId(String(req.params.jobId ?? ''), 'jobId');
+    const status = await getDubbingLiveStatusNormalized(jobId, req.uid);
+    res.json(status);
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not fetch Content Studio dubbing progress.');
+  }
+});
+
+app.get('/api/studio/dubbing/jobs/:jobId/exports', aiIpRateLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const jobId = sanitizeSarvamPathId(String(req.params.jobId ?? ''), 'jobId');
+    const exports = await getDubbingExportStatus(jobId, req.uid);
+    res.json(exports);
+  } catch (err) {
+    handleSarvamEcosystemError(res, err, 'Could not fetch Content Studio dubbing deliverables.');
+  }
+});
+
 // Handle malformed JSON request bodies cleanly
 app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
   if (err instanceof SyntaxError && 'body' in err) {
@@ -1966,7 +2977,18 @@ app.use('/api/*', (_req: Request, res: Response) => {
 });
 
 async function startServer() {
-  const isProd = process.env.NODE_ENV === 'production';
+  const distCandidates = [
+    path.resolve(__dirname, 'dist'),
+    path.resolve(process.cwd(), 'dist'),
+  ];
+  const distPath =
+    distCandidates.find((dir) => fs.existsSync(path.resolve(dir, 'index.html'))) || distCandidates[0];
+  const hasDistBuild = fs.existsSync(path.resolve(distPath, 'index.html'));
+  const isCloudRun = Boolean(process.env.K_SERVICE || process.env.K_REVISION);
+  const isProd =
+    process.env.NODE_ENV === 'production' ||
+    isCloudRun ||
+    (process.env.NODE_ENV !== 'development' && hasDistBuild);
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
@@ -1976,9 +2998,10 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
-    if (!fs.existsSync(path.resolve(distPath, 'index.html'))) {
-      throw new Error('Production build missing at dist/index.html. Run "npm run build" before starting in production.');
+    if (!hasDistBuild) {
+      throw new Error(
+        `Production build missing at dist/index.html (checked: ${distCandidates.join(', ')}). Run "npm run build" before starting in production.`
+      );
     }
     app.use(express.static(distPath));
     app.get('*', spaRateLimiter, (_req: Request, res: Response) => {
@@ -1986,9 +3009,21 @@ async function startServer() {
     });
   }
 
-  const port = Number(process.env.PORT || 3000);
+  const rawPort = process.env.PORT?.trim();
+  const parsedPort = rawPort ? Number.parseInt(rawPort, 10) : NaN;
+  const port =
+    Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 3000;
+
   const server = app.listen(port, '0.0.0.0', () => {
-    console.log(`TaskSaathi server running on http://localhost:${port}`);
+    const mode = isProd ? `static (${distPath})` : 'vite-dev';
+    console.log(
+      `TaskSaathi server listening on http://0.0.0.0:${port} (NODE_ENV=${process.env.NODE_ENV || 'unset'}, mode=${mode})`
+    );
+  });
+
+  server.on('error', (err) => {
+    console.error(`TaskSaathi server failed to listen on 0.0.0.0:${port}:`, err);
+    process.exit(1);
   });
 
   const shutdown = (signal: string) => {

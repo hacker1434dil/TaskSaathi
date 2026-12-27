@@ -1,68 +1,135 @@
-# TaskSaathi – Your AI Daily Productivity Assistant
+# TaskSaathi – Your Multilingual AI Mission Assistant
 
-**Small steps. Real progress.**
+**From voice, documents and ideas to a completed daily plan.**
 
-TaskSaathi is a full-stack daily productivity web application that helps students, employees, and busy people manage tasks, build realistic daily schedules, overcome procrastination, use voice commands, and track deep-focus sessions.
+TaskSaathi is a full-stack multilingual AI productivity platform built for Indian students and young professionals. It turns syllabuses, assignment PDFs, lecture notes, voice commands, and spoken ideas into prioritized, deadline-aware missions and realistic daily schedules across **10 Indian languages plus English (India)**.
 
-## Architecture
+---
 
-- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, Lucide Icons, Recharts
-- **Backend:** Node.js + Express (`server.ts`) — mounts Vite middleware in development and serves `dist/` in production
-- **Authentication & Database:** Firebase Authentication (Google Sign-In) and Cloud Firestore with owner-isolated security rules (`firestore.rules`)
-- **AI Provider (Server-Side Only):** Sarvam AI
-  - Daily planning, task breakdowns, procrastination coaching, voice intent interpretation, Q&A, and weekly summaries: `sarvam-105b` (`POST https://api.sarvam.ai/v2/chat/completions`)
-  - Speech-to-text: `saaras:v4` (`POST https://api.sarvam.ai/speech-to-text`)
-  - Text-to-speech: `bulbul:v4-flash` (`POST https://api.sarvam.ai/text-to-speech`)
+## 1. Project Introduction
 
-## Environment Configuration
+TaskSaathi implements an end-to-end daily execution loop centered around one cohesive workflow:
 
-Copy `.env.example` to `.env` for local development, or configure secrets in your hosting environment:
+**CAPTURE → UNDERSTAND → PRIORITIZE → PLAN → EXECUTE → REVIEW**
 
-```env
-SARVAM_API_KEY="your_sarvam_api_key"
-APP_URL="http://localhost:3000"
-PORT=3000
+Instead of acting as a static checklist, TaskSaathi connects **11 Sarvam AI capabilities** (12 API/SDK integrations) behind a verified Express proxy with **Firebase Authentication** and **Cloud Firestore** owner-isolated persistence.
+
+---
+
+## 2. Problem Statement
+
+Students and early-career professionals in India juggle syllabus PDFs, assignment instructions, WhatsApp/voice reminders, class timetables, and scattered lecture notes across English and regional Indian languages. Standard to-do apps require manual data entry and treat every item equally—leaving users overwhelmed without knowing what is truly urgent, what belongs today, or how much fits into realistic study/work hours.
+
+---
+
+## 3. Unique Solution
+
+TaskSaathi solves this by unifying document intelligence, speech-first input, calibrated priority triage, human-approved scheduling, and audio study/localization tools in one multilingual workspace:
+
+- **Document-to-Mission Intelligence:** Async Document AI extraction + EmbeddingGemma 2 semantic memory + Sarvam Prism calibrated urgency/risk decisions + Sarvam 105B non-overlapping schedule generation.
+- **Voice-First Capture & Command:** Saaras v4 multilingual STT, Dictate v2 intent-clean clip dictation (retaining raw transcripts), Bulbul v4 Flash spoken briefings, and `@sarvam/voice-agents-sdk` live conversational voice sessions.
+- **Autonomous Mission Operator:** Hosted Sarvam Managed Agents / CoWork sessions with strict tool-level confirmation gates and recurring briefing schedules.
+- **Study Capsule & Dubbing Studio:** Turn topics, completed missions, uploaded documents, and real weekly stats into narrated multilingual Study Capsules or localized audio/video via Content Studio Dubbing.
+
+---
+
+## 4. Complete Feature List
+
+1. **Mission Control (`DashboardView`):** Personalized daily greeting, Top-3 AI mission briefing (`Sarvam 105B`), active time-blocked plan snapshot, upcoming deadlines, quick voice mic, and TranslateControl.
+2. **Doc Intelligence (`DocIntelligenceView`):** Upload syllabus/assignment/timetable PDFs or paste notes; run async Document AI v1 OCR/parse jobs; inspect page citations (`Source: Title (Pages: ...)`), topics, and exam dates; evaluate candidates via **Sarvam Prism**; index 768-dim **EmbeddingGemma 2** vectors; search document memory semantically; approve unique non-duplicate missions into Firestore.
+3. **Capture Inbox (`CaptureInboxView`):** Collect raw text, pasted notes, and voice recordings; transcribe/translate/transliterate (`Saaras v4`) or polish (`Dictate v2`); extract structured mission candidates via `Sarvam 105B`.
+4. **Mission Board (`TasksView`):** Stage-based workflow (`Captured → Reviewed → Planned → In Progress → Completed`), filters, subtasks, AI Task Breakdown, duplicate prevention, and inline reminders.
+5. **Plan Studio (`PlannerView`):** Realistic daily schedule builder inside user work hours with break buffers, chronological non-overlapping slot enforcement (`sanitizeSlots`), and one-click slot-to-task conversion.
+6. **Talk to Saathi (`VoiceView`):** 3 modes in one hub:
+   - *Live Voice Agent SDK* (`@sarvam/voice-agents-sdk/browser` + server-scoped tools)
+   - *Dictate Task Mode* (`POST /v2/dictate` with TaskSaathi vocabulary + raw/cleaned comparison)
+   - *Multilingual Voice Command* (`Saaras v4` + `Sarvam 105B` intent parsing + `Bulbul v4 Flash` audio playback, requiring confirmation before mutations)
+7. **Mission Operator (`OperatorView`):** Hosted **Sarvam CoWork / Managed Agents** sessions, real-time turns with strictly owner-filtered user task snapshots, held tool approvals (`approve` / `edit` / `deny`), and recurring cron schedules.
+8. **Study Capsule & Dubbing Studio (`CreativeStudioView`):** Generate & edit narration scripts (`Sarvam 105B`), synthesize audio (`Bulbul v4 Flash`), narrate verified real Weekly Progress Stories, and run **Content Studio Dubbing** jobs (`create → signed upload → start → status → exports`).
+9. **Focus & Recap (`FocusView`) + Insights (`InsightsView`) + Coach (`ProcrastinationCoachModal`):** Pomodoro timer logging Firestore focus sessions, weekly progress analytics, spoken recaps, and AI procrastination unblocking.
+10. **Settings & Sarvam Product Integration Dashboard (`SettingsView` + `SarvamIntegrationDashboard`):** Language/speaker/theme preferences, Firebase connectivity diagnostics, **live 12-integration health & manual per-product test console**, and the **11-language cross-product support matrix**.
+
+---
+
+## 5. Architecture
+
+```text
+React 19 SPA (Vite + Tailwind v4)
+  ├── UI Views & Components (11-language i18n, Recharts, Lucide, @sarvam/voice-agents-sdk/browser)
+  ├── Direct Firebase Client SDK (Auth + Cloud Firestore under owner-isolated firestore.rules)
+  └── Authenticated Fetch (+ Firebase ID Token Bearer Header)
+        │
+        ▼
+Express Backend (`server.ts`, Port 3000)
+  ├── Security Middleware (Trust Proxy parser, Pre-Auth Cost-Tiered express-rate-limit, No-Store Headers)
+  ├── Firebase Admin `verifyIdToken` + Per-UID Sliding-Window Limiter & Daily Quota Store
+  ├── Strict URL Host Allowlists (`src/lib/sarvamConfig.ts`) + Separate Signed-Transfer Validator
+  └── Modular Sarvam Service Layer (`server/sarvam/services/*`)
+        ├── api.sarvam.ai        (105B, Saaras, Bulbul, Dictate, Embeddings, Prism, Mayura, Translate, Doc AI, Dubbing)
+        ├── apps.sarvam.ai       (Voice Agents Authoring, Runtime WS Proxy, Analytics)
+        └── chat.sarvamclaw.sarvam.ai (Managed Agents / CoWork)
 ```
 
-- `SARVAM_API_KEY` is the **only** external AI secret required. It is read exclusively by `server.ts` and must never be prefixed with `VITE_` or exposed to client code.
-- If `SARVAM_API_KEY` is not set, AI and voice endpoints return HTTP `503` (`SARVAM_NOT_CONFIGURED`) with a setup notice. Core task management, focus timer, insights, and local Demo Preview continue working normally.
+- **Strict Secret Isolation:** Zero `VITE_`-prefixed AI secrets. Every Sarvam key and agent ID stays exclusively in Express server memory.
+- **Explicit Human Confirmation:** Neither Voice Agents nor Managed Agents write directly to Firestore; mutating tools return single-use confirmation proposals executed only by the authenticated client under `firestore.rules`.
 
-## Firebase Setup
+---
 
-Firebase client configuration lives in `firebase-applet-config.json` (generated by AI Studio Firebase setup). Required fields:
+## 6. Technology Stack
 
-- `projectId`
-- `appId`
-- `apiKey`
-- `authDomain`
-- `firestoreDatabaseId`
+- **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide Icons, Recharts, `@sarvam/voice-agents-sdk`
+- **Backend:** Node.js 22, Express 4, `tsx`, Zod 4, Multer 2 (memory storage), `express-rate-limit` 8
+- **Auth & Persistence:** Firebase Authentication (Google Sign-In), Cloud Firestore (`firestore.rules`, `firebase-admin` 14)
+- **Testing & Quality:** Node.js built-in test runner (`node --test`, `tsx --test`), ESLint 10 (`@firebase/eslint-plugin-security-rules`), TypeScript (`tsc --noEmit`)
 
-The Express backend reads `firebase-applet-config.json` only to confirm config presence and pass `projectId` to `firebase-admin/app` for `verifyIdToken()` (which requires no IAM permissions or service-account private key).
+---
 
-### Firebase Web API Key & GitHub Secret Scanning
+## 7. All 11 Sarvam Product Integrations
 
-`firebase-applet-config.json` intentionally contains a **public Firebase Web API key** (`apiKey`). Unlike private server secrets, Firebase Web API keys are embedded into the browser bundle by design to identify your Firebase project when calling Firebase Authentication and Cloud Firestore.
+*(12 registry entries covering all 11 required Sarvam AI capabilities. See `docs/SARVAM_PRODUCT_USAGE.md` for line-by-line API and verification details.)*
 
-- **Do not delete `apiKey` from `firebase-applet-config.json`**, or Firebase Sign-In and Firestore will stop working.
-- **Do not commit private secrets.** `SARVAM_API_KEY`, `.env*` files (except `.env.example`), Firebase Admin service-account JSON files, and `*.pem` / `*.key` credentials are excluded via `.gitignore` and must never be committed.
-- **How to secure the public Firebase Web API key in Google Cloud Console:**
-  1. Go to **Google Cloud Console → APIs & Services → Credentials** and select the browser API key matching `firebase-applet-config.json`.
-  2. Under **Application restrictions**, choose **Websites (HTTP referrers)** and allow only your localhost, preview, and production app origins.
-  3. Under **API restrictions**, choose **Restrict key** and allow only the Firebase services this app uses (Identity Toolkit API, Token Service API, Cloud Firestore API, Firebase Installations API if enabled). Do **not** enable Gemini Developer API, Maps, YouTube, or other unrelated billable APIs on this key.
-  4. In **Firebase Console → Authentication → Settings → Authorized domains**, ensure only trusted app domains are listed.
-  5. If you ever suspect the key was abused on an unrestricted API, rotate the key in Google Cloud Console, update `firebase-applet-config.json`, and apply the restrictions above before deploying.
-- **Note on GitHub Secret Scanning:** Because GitHub automatically flags `AIza...` strings even for public Firebase Web API keys, verify the flagged value matches your Firebase Web API key, apply the Cloud Console restrictions above, and close the alert as a restricted/public Firebase client key if no private credentials were committed.
+| # | Sarvam Capability | Model / SDK | Backend Service & Proxy Route | User-Facing Feature |
+| --- | --- | --- | --- | --- |
+| 1 | **Sarvam 105B** | `sarvam-105b` | `chatService.ts`, `server.ts` (`/api/ai/*`, `/api/doc-intelligence/*`, `/api/studio/*`) | Mission Control, Capture Inbox, Plan Studio, Coach, Insights, Doc Plan, Study Scripts |
+| 2 | **Token Factory Embeddings** | `embeddinggemma-2` | `tokenFactoryService.ts`, `documentIntelligenceService.ts` (`/api/doc-intelligence/embeddings`, `/search`) | Doc Intelligence Semantic Memory Indexing & Search |
+| 3 | **Sarvam Prism** | `sarvam-prism` | `tokenFactoryService.ts`, `documentIntelligenceService.ts` (`/api/doc-intelligence/prism-evaluate`) | Urgency (1–5), Deadline Risk (`noul`), Importance Tier, Duplicate Check |
+| 4 | **Saaras** | `saaras:v4` | `speechService.ts`, `server.ts` (`/api/voice/transcribe`) | Speech-to-Text (`transcribe`, `translate`, `verbatim`, `translit`, `codemix`) |
+| 5 | **Bulbul** | `bulbul:v4-flash` | `speechService.ts`, `studioService.ts` (`/api/voice/speak`, `/api/studio/capsules/audio`) | Voice Replies, Briefings, Focus Recap, Study Capsule Narration (6 verified speakers) |
+| 6 | **Dictate** | `dictate-v1` | `speechService.ts` (`/api/voice/dictate`, `/api/integrations/sarvam/dictate`) | Intent-clean Voice Task Dictation (raw + polished output) |
+| 7a | **Mayura** | `mayura:v1` | `translateService.ts` (`/api/integrations/sarvam/translate`) | Conversational, colloquial & code-mixed translation (`<=1,000` chars) |
+| 7b | **Sarvam Translate** | `sarvam-translate:v1` | `translateService.ts` (`/api/integrations/sarvam/translate`) | Formal translation across 22 Indian languages (`<=2,000` chars) & Odia auto-routing |
+| 8 | **Document AI** | Document AI v1 | `documentAiService.ts` (`/api/integrations/sarvam/doc-ai/*`, `/api/doc-intelligence/*`) | Async Syllabus/Assignment/Timetable PDF Parse, Extract, Split, Classify |
+| 9 | **Voice Agents** | `@sarvam/voice-agents-sdk` | `voiceAgentsService.ts`, `agentToolsService.ts` (`/api/agents/voice/*`) | Live Interactive Voice Agent & Tenant-Isolated Runtime WebSocket Proxy |
+| 10 | **Content Studio** | Dubbing API | `dubbingService.ts`, `studioService.ts` (`/api/studio/dubbing/*`, `/api/studio/capsules/*`) | Multilingual Video/Audio Dubbing Lifecycle + Narrated Study Capsules |
+| 11 | **CoWork / Managed Agents** | Managed Agents v1/v2 | `managedAgentsService.ts` (`/api/agents/operator/*`) | Autonomous CoWork Sessions, Tool Approval Queue, Cron Schedules |
 
-### Firestore Security Rules
+---
 
-Deploy Firestore security rules from `firestore.rules` before sharing broadly:
-- Collections: `users`, `userPreferences`, `tasks`, `dailyPlans`, `focusSessions`, `reminders`
-- Every collection restricts read/write access to the authenticated, email-verified owner UID.
-- TaskSaathi does **not** use the Firebase API key to call Gemini Developer API or any unrelated Google AI/billable service; all AI requests go exclusively to Sarvam AI through `server.ts`.
+## 8. Ten Indian-Language Support Matrix
 
-## Scripts & Testing Workflow
+TaskSaathi supports **10 Indian languages + English (India)** with **100% locale key parity** across `src/i18n/locales/*.ts` and honest per-product capability tracking:
 
-> Use `npm` (Node.js 22+). If you need to reinstall cleanly with the current peer-dependency ranges, pass `--legacy-peer-deps`.
+| Language | Code | UI Locale | 105B / Prism / Embed / Doc AI / CoWork | Saaras v4 & Dictate v2 | Bulbul v4 (6 Personas) | Mayura (`mayura:v1`) | Sarvam Translate (`sarvam-translate:v1`) | Content Studio Dubbing | Voice Agents |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Hindi** | `hi-IN` | Complete | Supported | Supported | Supported | Supported | Supported | Supported | Workspace cfg |
+| **Telugu** | `te-IN` | Complete | Supported | Supported | Supported | Supported | Supported | Supported | Workspace cfg |
+| **Tamil** | `ta-IN` | Complete | Supported | Supported | Supported | Supported | Supported | Supported | Workspace cfg |
+| **Kannada** | `kn-IN` | Complete | Supported | Supported | Supported | Supported | Supported | Supported | Workspace cfg |
+| **Malayalam** | `ml-IN` | Complete | Supported | Supported | Supported | Supported | Supported | Supported | Workspace cfg |
+| **Bengali** | `bn-IN` | Complete | Supported | Supported | Supported | Supported | Supported | Supported | Workspace cfg |
+| **Marathi** | `mr-IN` | Complete | Supported | Supported | Supported | Supported | Supported | Supported | Workspace cfg |
+| **Gujarati** | `gu-IN` | Complete | Supported | Supported | Supported | Supported | Supported | Supported | Workspace cfg |
+| **Punjabi** | `pa-IN` | Complete | Supported | Supported | Supported | Supported | Supported | Supported | Workspace cfg |
+| **Odia** | `od-IN` | Complete | Supported | Supported | Supported | **Excluded** (auto-routes) | Supported | Supported | Workspace cfg |
+| **English (India)** | `en-IN` | Complete | Supported | Supported | Supported | Supported | Supported | Supported | Workspace cfg |
+
+- **Odia (`od-IN`) Safeguard:** Official Mayura docs exclude `od-IN`, so `resolveTranslateModel()` automatically routes `od-IN` source/target translation requests to `sarvam-translate:v1`.
+
+---
+
+## 9. Installation & Setup (Plus Full Test Workflow)
+
+> Requires **Node.js 22+** and `npm`. Use `--legacy-peer-deps` when installing with npm if peer-dependency ranges require it.
 
 ### 1. Install dependencies
 
@@ -72,7 +139,7 @@ npm install --legacy-peer-deps
 
 ### 2. Run unit tests (no server required)
 
-Runs `tests/functional.test.ts` and `tests/security.test.ts` using `tsx` and the built-in Node.js test runner:
+Runs all unit & security suites (`functional`, `security`, `sarvam-ecosystem`, `document-intelligence`, `multilingual`, `agents`, `studio`, `integration-dashboard`):
 
 ```bash
 npm run test:unit
@@ -88,84 +155,95 @@ npm run dev
 
 ### 4. Run API integration tests (server must be running)
 
-In a **second terminal** while the dev server is listening on port `3000` (or set `QA_BASE_URL` to another local test URL):
+In a **second terminal** while `npm run dev` is listening on port `3000` (or set `QA_BASE_URL`):
 
 ```bash
 npm run test:api
 ```
 
-These tests verify `/api/health` headers, unauthenticated `401` rejections on all AI/voice routes, malformed JSON handling, `express-rate-limit` headers, pre-auth `429` + `Retry-After` responses (using an isolated temporary production server with tight limits), SPA fallback throttling vs. static asset exemption, and `TRUST_PROXY` spoof resistance. They never modify real Firestore user data or call live Sarvam AI endpoints.
-
-### 5. Run TypeScript checks & Firestore rules lint
+### 5. Run TypeScript checks & Firestore rules ESLint
 
 ```bash
 npm run lint
 npx eslint firestore.rules
 ```
 
-### 6. Build and run production
+### 6. Build the production frontend & start server
 
 ```bash
 npm run build
 NODE_ENV=production npm start
 ```
 
-### Optional: Firebase Emulator Suite (Firestore isolation testing)
+---
 
-To test `firestore.rules` owner isolation locally against an emulator without touching real user data:
+## 10. Environment Variables
 
-1. Install **Java 21+** (required by the Firestore Emulator).
-2. Run `npx firebase emulators:start --only firestore,auth`.
-3. Run your emulator rules tests against the local emulator host (`FIRESTORE_EMULATOR_HOST=127.0.0.1:8080`), never against the production database ID in `firebase-applet-config.json`.
+Copy `.env.example` to `.env` for local runs (never prefix private keys with `VITE_`):
 
-## API Routes
-
-| Route | Auth | Purpose |
+| Variable | Required For | Notes |
 | --- | --- | --- |
-| `GET /api/health` | Public | Reports Sarvam key presence, Firebase config/auth-verifier status, and supported models |
-| `POST /api/ai/plan` | Bearer ID Token | Generate structured daily schedule (`sarvam-105b`) |
-| `POST /api/ai/breakdown` | Bearer ID Token | Generate 3–8 actionable subtasks (`sarvam-105b`) |
-| `POST /api/ai/coach` | Bearer ID Token | Procrastination coaching & 5-minute action (`sarvam-105b`) |
-| `POST /api/ai/interpret-command` | Bearer ID Token | Interpret transcribed voice command (`sarvam-105b`) |
-| `POST /api/ai/assistant` | Bearer ID Token | Answer Dashboard productivity questions (`sarvam-105b`) |
-| `POST /api/ai/weekly-summary` | Bearer ID Token | Weekly reflection from real stored metrics (`sarvam-105b`) |
-| `POST /api/voice/transcribe` | Bearer ID Token | Transcribe up to 30s audio in memory (`saaras:v4`) |
-| `POST /api/voice/speak` | Bearer ID Token | Synthesize speech audio (`bulbul:v4-flash`) |
+| `SARVAM_API_KEY` | 105B, Saaras, Bulbul, Dictate, Embeddings, Prism, Mayura, Translate, Document AI, Dubbing | Read server-side only via `server.ts` & `httpClient.ts` |
+| `SARVAM_VOICE_ORG_ID` | Live Voice Agents SDK | Provisioned in Sarvam Console -> Voice Agents |
+| `SARVAM_VOICE_WORKSPACE_ID` | Live Voice Agents SDK | Provisioned in Sarvam Console -> Voice Agents |
+| `SARVAM_VOICE_AGENT_ID` | Live Voice Agents SDK | Published agent app ID |
+| `SARVAM_MANAGED_AGENT_ID` | Mission Operator (CoWork) | Hosted agent ID from `chat.sarvamclaw.sarvam.ai` |
+| `TRUST_PROXY` | Reverse-proxy deployments | Number of proxy hops (`1`..`5`) or `'false'` |
+| `SARVAM_QUOTA_*_PER_DAY` | Quota overrides | Defaults: `standard=200`, `media=60`, `doc=20`, `agent=30` |
 
-## Sarvam AI Product Registry (12 Products)
+---
 
-All Sarvam AI requests run exclusively on the Express backend with strict URL validation (`src/lib/sarvamConfig.ts`), Firebase ID token verification, cost-tiered `express-rate-limit` middleware before auth, daily per-user quotas (`server/sarvam/quota.ts`), and bounded timeouts. No API key is ever prefixed with `VITE_` or exposed to client code.
+## 11. Firebase Setup
 
-| Product | Endpoint | Backend Module | Required Env Vars | Quota Tier |
-| --- | --- | --- | --- | --- |
-| Sarvam 105B (Chat Completions) | `POST https://api.sarvam.ai/v2/chat/completions` | `server/sarvam/services/chatService.ts` + `server.ts` | `SARVAM_API_KEY` | `standard` |
-| Saaras v4 (Speech-to-Text) | `POST https://api.sarvam.ai/speech-to-text` | `server/sarvam/services/speechService.ts` + `server.ts` | `SARVAM_API_KEY` | `media` |
-| Bulbul v4 Flash (Text-to-Speech) | `POST https://api.sarvam.ai/text-to-speech` | `server/sarvam/services/speechService.ts` + `server.ts` | `SARVAM_API_KEY` | `media` |
-| Token Factory Embeddings API | `POST https://api.sarvam.ai/v2/embeddings` | `server/sarvam/services/tokenFactoryService.ts` | `SARVAM_API_KEY` | `standard` |
-| Sarvam Prism Decisions API | `POST https://api.sarvam.ai/v2/systemone` | `server/sarvam/services/tokenFactoryService.ts` | `SARVAM_API_KEY` | `standard` |
-| Dictate API | `POST https://api.sarvam.ai/v2/dictate` | `server/sarvam/services/speechService.ts` | `SARVAM_API_KEY` | `media` |
-| Mayura Translate (`mayura:v1`, <=1,000 chars) | `POST https://api.sarvam.ai/translate` | `server/sarvam/services/translateService.ts` | `SARVAM_API_KEY` | `standard` |
-| Sarvam Translate (`sarvam-translate:v1`, <=2,000 chars) | `POST https://api.sarvam.ai/translate` | `server/sarvam/services/translateService.ts` | `SARVAM_API_KEY` | `standard` |
-| Document AI v1 | `POST https://api.sarvam.ai/doc-ai/v1/job/{parse\|extract\|split\|classify}` | `server/sarvam/services/documentAiService.ts` | `SARVAM_API_KEY` | `doc` |
-| Voice Agents | `https://apps.sarvam.ai/api/{service}/v1/orgs/{org}/workspaces/{ws}/...` | `server/sarvam/services/voiceAgentsService.ts` | `SARVAM_API_KEY`, `SARVAM_VOICE_ORG_ID`, `SARVAM_VOICE_WORKSPACE_ID`, `SARVAM_VOICE_AGENT_ID` | `agent` |
-| Content Studio Dubbing API | `POST https://api.sarvam.ai/dubbing/jobs` | `server/sarvam/services/dubbingService.ts` | `SARVAM_API_KEY` | `media` |
-| Managed Agents / CoWork | `https://chat.sarvamclaw.sarvam.ai/v2/agents` & `/v1/conversations` | `server/sarvam/services/managedAgentsService.ts` | `SARVAM_API_KEY`, `SARVAM_MANAGED_AGENT_ID` | `agent` |
+1. Client config lives in `firebase-applet-config.json` (`projectId`, `appId`, `apiKey`, `authDomain`, `firestoreDatabaseId`).
+2. `firebase-applet-config.json` stores the public Firebase Web API key needed by browser Auth/Firestore; restrict this key by HTTP referrer & Firebase APIs in Google Cloud Console. Never commit private `.env` files or service-account JSON keys.
+3. **Security Rules (`firestore.rules`):** Deploy updated rules via `firebase deploy --only firestore:rules` for collections `users`, `userPreferences`, `tasks`, `dailyPlans`, `focusSessions`, `reminders`, `documentSources`, `knowledgeChunks`, `studyCapsules`, and `dubbingJobs`. Every rule enforces email-verified `request.auth.uid == ownerId`.
+4. **Optional Firebase Emulator Suite:** Install Java 21+ and run `npx firebase emulators:start --only firestore,auth` (`FIRESTORE_EMULATOR_HOST=127.0.0.1:8080`) to test rules locally without touching production records.
 
-### Integration Health & Quotas
-- `GET /api/integrations/sarvam/registry` (authenticated): returns the 12-product registry metadata.
-- `GET /api/integrations/sarvam/health` (authenticated): reports `setup_required`, `configured_unverified`, `verified`, or `error` **without making upstream API calls**. Presence of `SARVAM_API_KEY` alone reports `configured_unverified` until a real request succeeds and records `lastVerifiedAt`.
-- Daily per-user quota defaults (env-overridable): `standard=200`, `media=60`, `doc=20`, `agent=30`.
-- Heavy document/dubbing job creation routes use a separate stricter IP limiter (`HEAVY_JOB_IP_RATE_LIMIT_MAX=20/min`).
-- Pre-signed upload/download URLs returned by Document AI and Dubbing pass a dedicated validator (`validateSarvamSignedTransferUrl`) and **never** receive `SARVAM_API_KEY` or `Authorization` headers.
+---
 
-### External Sarvam Console Setup Required
-1. Add `SARVAM_API_KEY` to server-side secrets (`.env` locally or Settings → Secrets).
-2. For **Voice Agents**, create an organization, workspace, and agent in Sarvam Console and set `SARVAM_VOICE_ORG_ID`, `SARVAM_VOICE_WORKSPACE_ID`, and `SARVAM_VOICE_AGENT_ID`.
-3. For **Managed Agents / CoWork**, provision a hosted agent in Sarvam Console and set `SARVAM_MANAGED_AGENT_ID`.
+## 12. Sarvam Setup
 
-## Operational Notes
+1. Set `SARVAM_API_KEY` in server secrets (`.env` locally or hosting secret store).
+2. *(Optional for Live Voice Agents)*: Create & publish an agent in **Sarvam Console → Voice Agents**, then add `SARVAM_VOICE_ORG_ID`, `SARVAM_VOICE_WORKSPACE_ID`, and `SARVAM_VOICE_AGENT_ID` on the server.
+3. *(Optional for Mission Operator)*: Provision a CoWork agent in **Sarvam Console → Managed Agents**, then add `SARVAM_MANAGED_AGENT_ID` on the server.
+4. Sign in with Google in TaskSaathi → open **Settings → Sarvam AI Ecosystem Integration Dashboard** → click **Test** next to each product to confirm real live verification (`Verified` only appears after an actual test succeeds).
 
-- **Voice privacy:** Uploaded audio clips (max 10 MB, 30s recording cap) and Document AI uploads (max 20 MB) are processed in memory via `multer.memoryStorage()` and never persisted to disk or Firestore.
-- **Reminders:** Browser notifications work only while the TaskSaathi tab is open and notification permission is granted. The `reminders` collection tracks `scheduled` vs `delivered` status and is structured to support future Firebase Cloud Messaging delivery.
-- **Demo Mode:** Clicking **Try Demo Workspace** loads sample tasks locally in memory without cloud writes or fake AI responses.
+---
 
+## 13. Deployment Instructions
+
+```bash
+npm ci --legacy-peer-deps
+npm run lint
+npx eslint firestore.rules
+npm run build
+NODE_ENV=production PORT=3000 TRUST_PROXY=1 npm start
+```
+
+Deploy `firestore.rules` to your Firebase project and verify `/api/health` returns `200 OK`.
+
+---
+
+## 14. Screenshots & Honest Visual State
+
+Because this repository ships as a live web app without static screenshot PNGs committed inside `public/` or `docs/`, start the app (`npm run dev`) or open the deployed preview URL to capture screens for:
+- **Mission Control** (`DashboardView`)
+- **Doc Intelligence** (`DocIntelligenceView`)
+- **Talk to Saathi** (`VoiceView`)
+- **Mission Operator** (`OperatorView`)
+- **Study Capsule & Dubbing Studio** (`CreativeStudioView`)
+- **Settings → Sarvam Product Integration Dashboard** (`SarvamIntegrationDashboard`)
+
+---
+
+## 15. Demo Instructions (End-to-End 12-Step Judge Walkthrough)
+
+1. Open TaskSaathi and sign in with Google (or click **Try Demo Workspace** to inspect UI structure offline—AI/voice probes require sign-in + server keys).
+2. Open **Settings → Sarvam AI Ecosystem Integration Dashboard** to view all 12 Sarvam capabilities, routes, and 11-language support matrix; run manual **Test** probes where credentials are configured.
+3. Navigate to **Doc Intelligence**, upload a syllabus PDF (Document AI v1 async job), wait for parsing, and review extracted assignments, topics, and page citations.
+4. Click **Evaluate with Sarvam Prism** to inspect calibrated urgency (`1–5`), deadline risk, and clarifying flags, then click **Index Document Memory** (EmbeddingGemma 2) and test semantic search queries.
+5. Generate a non-overlapping schedule with **Sarvam 105B**, check the tasks you want, and click **Approve & Save to Workspace** (duplicate guard skips already-pending items cleanly).
+6. Open **Talk to Saathi**: try **Dictate Task Mode** (inspect raw vs polished transcript), **Voice Command** (`Saaras v4` + `Bulbul v4 Flash` audio reply + `TranslateControl`), or **Live Voice Agent** (once Voice Agent IDs are configured).
+7. Open **Study Studio** to generate a script (`Sarvam 105B`) and narrate a Study Capsule or real Weekly Progress Story (`Bulbul v4 Flash`), or run a **Content Studio Dubbing** job with rights attestation.
+8. Open **Mission Operator** to test CoWork sessions, tool approval confirmation gates, and recurring morning-briefing cron schedules.

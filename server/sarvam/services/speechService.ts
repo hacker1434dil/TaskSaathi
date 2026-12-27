@@ -8,11 +8,13 @@ export interface SaarasTranscribeParams {
   mimeType: string;
   languageCode?: string;
   mode?: 'transcribe' | 'translate' | 'verbatim' | 'translit' | 'codemix';
+  keyterms?: string[];
 }
 
 export interface SaarasTranscribeResult {
   transcript: string;
   languageCode: string | null;
+  languageProbability: number | null;
 }
 
 export async function transcribeWithSaaras(
@@ -28,6 +30,15 @@ export async function transcribeWithSaaras(
   if (params.mode) {
     form.append('mode', params.mode);
   }
+  if (params.keyterms && params.keyterms.length > 0) {
+    const cleanTerms = params.keyterms
+      .map((t) => t.trim().slice(0, 64))
+      .filter((t) => t.length > 0)
+      .slice(0, 50);
+    if (cleanTerms.length > 0) {
+      form.append('keyterms', JSON.stringify(cleanTerms));
+    }
+  }
 
   const response = await requestSarvamApi({
     productId: 'stt_saaras_v4',
@@ -39,7 +50,11 @@ export async function transcribeWithSaaras(
     retryTransient: true,
   });
 
-  const data = (await response.json()) as { transcript?: string; language_code?: string };
+  const data = (await response.json()) as {
+    transcript?: string;
+    language_code?: string;
+    language_probability?: number;
+  };
   if (typeof data.transcript !== 'string') {
     throw new SarvamApiError(
       'Saaras v4 returned an invalid transcript payload.',
@@ -52,6 +67,7 @@ export async function transcribeWithSaaras(
   return {
     transcript: data.transcript,
     languageCode: data.language_code ?? null,
+    languageProbability: typeof data.language_probability === 'number' ? data.language_probability : null,
   };
 }
 
@@ -60,6 +76,7 @@ export interface BulbulSynthesizeParams {
   targetLanguageCode: string;
   speaker?: string;
   pace?: number;
+  speechSampleRate?: number;
 }
 
 export interface BulbulSynthesizeResult {
@@ -69,6 +86,7 @@ export interface BulbulSynthesizeResult {
 export async function synthesizeWithBulbul(
   params: BulbulSynthesizeParams
 ): Promise<BulbulSynthesizeResult> {
+  const safePace = Math.max(0.5, Math.min(2.0, Number.isFinite(params.pace) ? (params.pace as number) : 1.0));
   const response = await requestSarvamApi({
     productId: 'tts_bulbul_v4',
     hostGroup: 'api',
@@ -80,7 +98,8 @@ export async function synthesizeWithBulbul(
       target_language_code: params.targetLanguageCode,
       model: 'bulbul:v4-flash',
       speaker: params.speaker,
-      pace: params.pace ?? 1.0,
+      pace: safePace,
+      speech_sample_rate: params.speechSampleRate ?? 24000,
     }),
     timeoutMs: 25_000,
     retryTransient: true,
@@ -101,31 +120,53 @@ export async function synthesizeWithBulbul(
 
 /**
  * Sarvam Dictate API (`POST /v2/dictate`).
- * Optimized for short voice dictation (<= 30s) with optional context, style, vocabulary, and output rules.
+ * Follows official documentation: multipart/form-data clip API (<= 30s, <= 10 MB),
+ * returns both unchanged `rawTranscript` (`transcript`) and polished `text`.
  */
 export async function dictateWithSarvam(params: DictateRequest): Promise<DictateResponse> {
   const form = new FormData();
   const blob = new Blob([new Uint8Array(params.audioBytes)], { type: params.mimeType });
   form.append('file', blob, params.filename);
-  form.append('model', 'dictate');
+  form.append('model', 'dictate-v1');
 
-  if (params.languageCode && params.languageCode !== 'unknown') {
+  if (params.languageCode && params.languageCode !== 'unknown' && params.languageCode !== 'auto') {
     form.append('language_code', params.languageCode);
+  } else {
+    form.append('language_code', 'auto');
   }
-  if (params.mode) {
-    form.append('mode', params.mode);
+
+  if (params.context?.trim() || params.contextReference?.trim()) {
+    const contextObj: { text?: string; reference?: string } = {};
+    if (params.context?.trim()) {
+      contextObj.text = params.context.trim().slice(0, 2000);
+    }
+    if (params.contextReference?.trim()) {
+      contextObj.reference = params.contextReference.trim().slice(0, 2000);
+    }
+    form.append('context', JSON.stringify(contextObj));
   }
-  if (params.context?.trim()) {
-    form.append('context', params.context.trim());
-  }
+
   if (params.style?.trim()) {
-    form.append('style', params.style.trim());
+    const trimmed = params.style.trim().slice(0, 400);
+    const stylePayload = trimmed.startsWith('{') ? trimmed : JSON.stringify({ instructions: trimmed });
+    form.append('style', stylePayload);
   }
+
   if (params.vocabulary && params.vocabulary.length > 0) {
-    form.append('vocabulary', JSON.stringify(params.vocabulary.slice(0, 50)));
+    const cleanVocab = Array.from(
+      new Set(
+        params.vocabulary
+          .map((v) => v.trim().slice(0, 64))
+          .filter((v) => v.length > 0)
+      )
+    ).slice(0, 200);
+    if (cleanVocab.length > 0) {
+      form.append('vocabulary', JSON.stringify(cleanVocab));
+    }
   }
+
   if (params.outputRules?.trim()) {
-    form.append('output_rules', params.outputRules.trim());
+    form.append('output_rules', params.outputRules.trim().slice(0, 400));
   }
 
   const response = await requestSarvamApi({
@@ -140,13 +181,15 @@ export async function dictateWithSarvam(params: DictateRequest): Promise<Dictate
 
   const data = (await response.json()) as {
     request_id?: string;
+    model?: string;
     text?: string;
     transcript?: string;
-    language_code?: string;
+    language_code?: string | null;
+    degraded?: unknown;
   };
 
-  const text = typeof data.text === 'string' ? data.text : data.transcript;
-  if (typeof text !== 'string') {
+  const cleanedText = typeof data.text === 'string' ? data.text : typeof data.transcript === 'string' ? data.transcript : null;
+  if (cleanedText === null) {
     throw new SarvamApiError(
       'Sarvam Dictate returned an invalid response payload.',
       502,
@@ -155,9 +198,13 @@ export async function dictateWithSarvam(params: DictateRequest): Promise<Dictate
     );
   }
 
+  const headerReqId = response.headers.get('x-request-id') || '';
   return {
-    requestId: data.request_id ?? '',
-    text,
+    requestId: data.request_id || headerReqId,
+    model: data.model || 'dictate-v1',
+    rawTranscript: typeof data.transcript === 'string' ? data.transcript : cleanedText,
+    text: cleanedText,
     languageCode: data.language_code ?? null,
+    degraded: Boolean(data.degraded),
   };
 }

@@ -21,6 +21,8 @@ import type {
 import { calculateStreakDays, getLast7DayKeys, isTaskOverdue, todayDateKey } from '../lib/dates';
 import { MISSION_STAGE_META, MISSION_STAGE_ORDER, resolveTaskStage } from '../lib/missions';
 import { generateWeeklySummary } from '../lib/api';
+import { useI18n } from '../i18n';
+import { TranslateControl } from '../components/TranslateControl';
 
 interface InsightsViewProps {
   tasks: TaskItem[];
@@ -47,6 +49,7 @@ export function InsightsView({
   sarvamConfigured,
   isDemoMode,
 }: InsightsViewProps) {
+  const { t } = useI18n();
   const [aiSummary, setAiSummary] = useState('');
   const [loadingSummary, setLoadingSummary] = useState(false);
   const [summaryError, setSummaryError] = useState('');
@@ -148,10 +151,10 @@ export function InsightsView({
     <div className="space-y-6">
       <div>
         <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-          Productivity Insights
+          {t.insights.title}
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-          Calculated directly from your saved tasks and completed focus sessions.
+          {t.insights.subtitle}
         </p>
       </div>
 
@@ -296,7 +299,7 @@ export function InsightsView({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-              AI Weekly Productivity Summary
+              {t.insights.weeklySummary}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Generated strictly from your real metrics above using Sarvam 105B.
@@ -309,13 +312,13 @@ export function InsightsView({
             className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-violet-700 hover:bg-violet-800 text-white text-sm font-medium whitespace-nowrap disabled:opacity-50"
           >
             {loadingSummary ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-            {loadingSummary ? 'Summarizing...' : 'Generate Weekly Reflection'}
+            {loadingSummary ? t.common.loading : t.insights.generateSummary}
           </button>
         </div>
 
         {!sarvamConfigured && (
           <p className="text-xs text-amber-800 dark:text-amber-300 mt-3">
-            Add <code className="font-mono">SARVAM_API_KEY</code> in Settings &rarr; Secrets to enable AI weekly reflections.
+            {t.errors.sarvamMissing}
           </p>
         )}
         {summaryError && (
@@ -324,9 +327,12 @@ export function InsightsView({
           </p>
         )}
         {aiSummary && (
-          <p className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
-            {aiSummary}
-          </p>
+          <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+            <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+              {aiSummary}
+            </p>
+            <TranslateControl text={aiSummary} isDemoMode={isDemoMode} />
+          </div>
         )}
       </section>
 

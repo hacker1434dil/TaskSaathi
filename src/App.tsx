@@ -3,6 +3,7 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   addDoc,
   collection,
+  deleteDoc,
   doc,
   getCountFromServer,
   getDoc,
@@ -18,8 +19,11 @@ import {
 import {
   BarChart3,
   Bell,
+  Bot,
   CalendarRange,
   CheckSquare,
+  Clapperboard,
+  FileScan,
   HeartHandshake,
   Inbox,
   LayoutDashboard,
@@ -40,10 +44,13 @@ import {
   signInWithGoogle,
   signOutUser,
 } from './lib/firebase';
-import { fetchHealth } from './lib/api';
+import { fetchHealth, generateChunkEmbeddings } from './lib/api';
 import { makeSafeId, todayDateKey } from './lib/dates';
 import { buildDemoPlan, buildDemoTasks } from './lib/demoData';
 import {
+  buildExistingTaskKeySet,
+  deduplicateTaskCandidates,
+  normalizeTaskDedupeKey,
   sanitizeDateKey,
   sanitizeReminderTime,
   sanitizeSlots,
@@ -68,17 +75,26 @@ import {
 } from './lib/missions';
 import type {
   CaptureItem,
+  CaptureSourceType,
   DailyPlanItem,
+  DocumentSourceRecord,
+  DubbingJobRecord,
   ExtractedMissionCandidate,
   FirestoreConnectionStatus,
   FocusModeType,
   FocusSessionItem,
   HealthStatus,
+  KnowledgeChunkRecord,
   MissionBriefingResponse,
   MissionStage,
+  AgentProposal,
   NavTab,
   PlanSlot,
   ReminderItem,
+  StudyCapsuleRecord,
+  StudyCapsuleSourceKind,
+  SupportedLanguageCode,
+  BulbulSpeakerId,
   TaskCategory,
   TaskItem,
   TaskMissionMeta,
@@ -93,16 +109,21 @@ import { TaskModal, type TaskFormPayload } from './components/TaskModal';
 import { CoachModal } from './components/CoachModal';
 import { DashboardView } from './views/DashboardView';
 import { CaptureInboxView } from './views/CaptureInboxView';
+import { DocIntelligenceView, type DocIntelligenceApprovePayload } from './views/DocIntelligenceView';
 import { TasksView } from './views/TasksView';
 import { PlannerView } from './views/PlannerView';
 import { FocusView } from './views/FocusView';
 import { VoiceView } from './views/VoiceView';
+import { MissionOperatorView } from './views/MissionOperatorView';
+import { CreativeStudioView } from './views/CreativeStudioView';
 import { InsightsView } from './views/InsightsView';
 import { SettingsView } from './views/SettingsView';
+import { LanguageSelector } from './components/LanguageSelector';
+import { getLocaleStrings, I18nProvider, loadSavedUiLanguage } from './i18n';
 
 const DEFAULT_PREFERENCES = (ownerId: string): UserPreferences => ({
   ownerId,
-  preferredLanguage: 'en-IN',
+  preferredLanguage: loadSavedUiLanguage(),
   ttsSpeaker: 'shubh_enhi_ads',
   ttsAutoSpeak: false,
   theme: 'light',
@@ -115,15 +136,18 @@ const DEFAULT_PREFERENCES = (ownerId: string): UserPreferences => ({
   preferredBreakMinutes: 10,
 });
 
-const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard }> = [
-  { id: 'dashboard', label: 'Mission Control', icon: LayoutDashboard },
-  { id: 'capture', label: 'Capture Inbox', icon: Inbox },
-  { id: 'tasks', label: 'Mission Board', icon: CheckSquare },
-  { id: 'planner', label: 'Plan Studio', icon: CalendarRange },
-  { id: 'voice', label: 'Talk to Saathi', icon: Mic },
-  { id: 'focus', label: 'Focus & Recap', icon: Timer },
-  { id: 'insights', label: 'Insights', icon: BarChart3 },
-  { id: 'settings', label: 'Settings', icon: Settings },
+const NAV_ITEMS: Array<{ id: NavTab; icon: typeof LayoutDashboard }> = [
+  { id: 'dashboard', icon: LayoutDashboard },
+  { id: 'intelligence', icon: FileScan },
+  { id: 'capture', icon: Inbox },
+  { id: 'tasks', icon: CheckSquare },
+  { id: 'planner', icon: CalendarRange },
+  { id: 'voice', icon: Mic },
+  { id: 'operator', icon: Bot },
+  { id: 'studio', icon: Clapperboard },
+  { id: 'focus', icon: Timer },
+  { id: 'insights', icon: BarChart3 },
+  { id: 'settings', icon: Settings },
 ];
 
 function TaskSaathiApp() {
@@ -150,6 +174,10 @@ function TaskSaathiApp() {
   const [dailyPlans, setDailyPlans] = useState<DailyPlanItem[]>([]);
   const [focusSessions, setFocusSessions] = useState<FocusSessionItem[]>([]);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const [documentSources, setDocumentSources] = useState<DocumentSourceRecord[]>([]);
+  const [knowledgeChunks, setKnowledgeChunks] = useState<KnowledgeChunkRecord[]>([]);
+  const [studyCapsules, setStudyCapsules] = useState<StudyCapsuleRecord[]>([]);
+  const [dubbingJobs, setDubbingJobs] = useState<DubbingJobRecord[]>([]);
 
   // Scalable progressive pagination bounds (starts generous, expands on demand with exact server counts)
   const [tasksLimit, setTasksLimit] = useState(200);
@@ -192,6 +220,10 @@ function TaskSaathiApp() {
     setDailyPlans([]);
     setFocusSessions([]);
     setReminders([]);
+    setDocumentSources([]);
+    setKnowledgeChunks([]);
+    setStudyCapsules([]);
+    setDubbingJobs([]);
     setMissionMetaMap({});
     setCaptures([]);
     setCachedBriefing(null);
@@ -455,12 +487,92 @@ function TaskSaathiApp() {
       (err) => onListenerError(err, 'reminders')
     );
 
+    const docSourcesQuery = query(
+      collection(db, 'documentSources'),
+      where('ownerId', '==', uid),
+      limit(50)
+    );
+    const unsubDocSources = onSnapshot(
+      docSourcesQuery,
+      (snapshot) => {
+        if (cancelled) return;
+        setDocumentSources(
+          snapshot.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<DocumentSourceRecord, 'id'>),
+          }))
+        );
+      },
+      (err) => onListenerError(err, 'documentSources')
+    );
+
+    const knowledgeChunksQuery = query(
+      collection(db, 'knowledgeChunks'),
+      where('ownerId', '==', uid),
+      limit(250)
+    );
+    const unsubKnowledgeChunks = onSnapshot(
+      knowledgeChunksQuery,
+      (snapshot) => {
+        if (cancelled) return;
+        setKnowledgeChunks(
+          snapshot.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<KnowledgeChunkRecord, 'id'>),
+          }))
+        );
+      },
+      (err) => onListenerError(err, 'knowledgeChunks')
+    );
+
+    const studyCapsulesQuery = query(
+      collection(db, 'studyCapsules'),
+      where('ownerId', '==', uid),
+      limit(100)
+    );
+    const unsubStudyCapsules = onSnapshot(
+      studyCapsulesQuery,
+      (snapshot) => {
+        if (cancelled) return;
+        setStudyCapsules(
+          snapshot.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<StudyCapsuleRecord, 'id'>),
+          }))
+        );
+      },
+      (err) => onListenerError(err, 'studyCapsules')
+    );
+
+    const dubbingJobsQuery = query(
+      collection(db, 'dubbingJobs'),
+      where('ownerId', '==', uid),
+      limit(50)
+    );
+    const unsubDubbingJobs = onSnapshot(
+      dubbingJobsQuery,
+      (snapshot) => {
+        if (cancelled) return;
+        setDubbingJobs(
+          snapshot.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<DubbingJobRecord, 'id'>),
+          }))
+        );
+      },
+      (err) => onListenerError(err, 'dubbingJobs')
+    );
+
     return () => {
       cancelled = true;
       unsubTasks();
       unsubPlans();
       unsubFocus();
       unsubRem();
+      unsubDocSources();
+      unsubKnowledgeChunks();
+      unsubStudyCapsules();
+      unsubDubbingJobs();
     };
   }, [authReady, user, tasksLimit, plansLimit, focusLimit, remindersLimit, pushToast]);
 
@@ -912,6 +1024,13 @@ function TaskSaathiApp() {
     capture: CaptureItem,
     stage: MissionStage
   ) => {
+    const resolvedDueDate = sanitizeDateKey(candidate.dueDate) || todayDateKey();
+    const existingKeys = buildExistingTaskKeySet(tasks);
+    if (existingKeys.has(normalizeTaskDedupeKey(candidate.title, resolvedDueDate))) {
+      pushToast('info', `"${candidate.title}" is already in your pending missions.`);
+      return;
+    }
+
     const subtasks = candidate.subtasks.map((title) => ({
       id: makeSafeId('st'),
       title: title.slice(0, 200),
@@ -1466,6 +1585,626 @@ function TaskSaathiApp() {
     }
   };
 
+  const handleApproveAgentProposal = async (proposal: AgentProposal) => {
+    const p = proposal.payload || {};
+    if (proposal.kind === 'create_task') {
+      const catRaw = String(p.category ?? 'Study');
+      const allowedCats: TaskCategory[] = ['Study', 'Work', 'Personal', 'Health', 'Other'];
+      const category = allowedCats.includes(catRaw as TaskCategory) ? (catRaw as TaskCategory) : 'Study';
+      const prioRaw = String(p.priority ?? 'medium');
+      const priority: TaskPriority =
+        prioRaw === 'high' || prioRaw === 'low' ? prioRaw : 'medium';
+      const proposedTitle = typeof p.title === 'string' ? p.title : proposal.title;
+      const proposedDueDate = typeof p.dueDate === 'string' ? p.dueDate : todayDateKey();
+      const existingKeys = buildExistingTaskKeySet(tasks);
+      if (existingKeys.has(normalizeTaskDedupeKey(proposedTitle, sanitizeDateKey(proposedDueDate) || todayDateKey()))) {
+        pushToast('info', `"${proposedTitle}" is already in your pending missions.`);
+        return;
+      }
+
+      await handleVoiceConfirmAddTask({
+        title: proposedTitle,
+        category,
+        priority,
+        dueDate: proposedDueDate,
+        dueTime: typeof p.dueTime === 'string' ? p.dueTime : '',
+        estimatedMinutes:
+          typeof p.estimatedMinutes === 'number' ? p.estimatedMinutes : 30,
+        reminderTime: '',
+      });
+      return;
+    }
+
+    if (proposal.kind === 'schedule_change') {
+      if (Array.isArray(p.slots)) {
+        await handleAcceptPlan({
+          planTitle: typeof p.planTitle === 'string' ? p.planTitle : proposal.title,
+          summary: typeof p.summary === 'string' ? p.summary : proposal.summary,
+          targetDate: typeof p.targetDate === 'string' ? p.targetDate : todayDateKey(),
+          availableStart: typeof p.availableStart === 'string' ? p.availableStart : preferences.workdayStart,
+          availableEnd: typeof p.availableEnd === 'string' ? p.availableEnd : preferences.workdayEnd,
+          slots: p.slots as PlanSlot[],
+          isDemo: isDemoMode,
+        });
+        return;
+      }
+
+      if (typeof p.taskId === 'string' && p.taskId) {
+        const match = tasks.find((t) => t.id === p.taskId);
+        if (!match) throw new Error('Target task no longer exists.');
+        await handleSaveTask(
+          {
+            title: match.title,
+            description: match.description,
+            notes: match.notes,
+            priority: match.priority,
+            category: match.category,
+            dueDate: sanitizeDateKey(typeof p.proposedDueDate === 'string' ? p.proposedDueDate : '') || match.dueDate,
+            dueTime: sanitizeTimeKey(typeof p.proposedDueTime === 'string' ? p.proposedDueTime : match.dueTime),
+            reminderTime: match.reminderTime,
+            estimatedMinutes:
+              typeof p.proposedEstimatedMinutes === 'number'
+                ? Math.max(5, Math.min(480, Math.round(p.proposedEstimatedMinutes)))
+                : match.estimatedMinutes,
+            subtasks: match.subtasks,
+          },
+          match.id
+        );
+      }
+    }
+  };
+
+  const mapDocTypeToCaptureSource = (
+    docType: DocumentSourceRecord['docType']
+  ): CaptureSourceType => {
+    if (docType === 'syllabus') return 'syllabus';
+    if (docType === 'assignment') return 'assignment';
+    if (docType === 'timetable') return 'timetable';
+    if (docType === 'project') return 'project';
+    if (docType === 'meeting_notes' || docType === 'study_material') return 'notes';
+    return 'pdf';
+  };
+
+  const handleApproveDocIntelligence = async (
+    payload: DocIntelligenceApprovePayload
+  ): Promise<{ savedTaskCount: number; savedChunkCount: number; planSaved: boolean }> => {
+    const safeTitle = sanitizeString(payload.document.title, 160) || 'Uploaded document';
+    const safeFilename = sanitizeString(payload.document.filename, 160) || 'document';
+    const safeSubject = sanitizeString(payload.document.subject, 160);
+    const safeJobId = /^[a-zA-Z0-9_-]{1,128}$/.test(payload.document.jobId || '')
+      ? payload.document.jobId
+      : '';
+    const safeTopics = (payload.document.topics || [])
+      .map((t) => sanitizeString(t, 120))
+      .filter((t) => t.length > 0)
+      .slice(0, 25);
+    const safePageCount = Math.max(1, Math.min(500, Math.round(payload.document.pageCount || 1)));
+    const safeSummary = sanitizeString(payload.document.summary, 1500);
+    const cleanChunks = (payload.chunks || []).slice(0, 200).map((c, idx) => ({
+      pageNumber: Math.max(0, Math.min(500, Math.round(c.pageNumber || 1))),
+      chunkIndex: Math.max(0, Math.min(500, Math.round(c.chunkIndex ?? idx))),
+      text: sanitizeString(c.text, 1500) || safeTitle,
+      embeddingModel: sanitizeString(c.embeddingModel, 64),
+      embedding:
+        Array.isArray(c.embedding) &&
+        c.embedding.length === 768 &&
+        c.embedding.every((n) => typeof n === 'number' && Number.isFinite(n))
+          ? c.embedding
+          : [],
+    }));
+    const sourceType = mapDocTypeToCaptureSource(payload.document.docType);
+    const nowIso = new Date().toISOString();
+
+    if (isDemoMode || !user) {
+      const demoDocId = makeSafeId('demo-doc');
+      const demoDoc: DocumentSourceRecord = {
+        id: demoDocId,
+        ownerId: 'demo',
+        title: safeTitle,
+        filename: safeFilename,
+        docType: payload.document.docType,
+        subject: safeSubject,
+        jobId: safeJobId,
+        status: cleanChunks.some((c) => c.embedding.length === 768) ? 'indexed' : 'approved',
+        pageCount: safePageCount,
+        chunkCount: cleanChunks.length,
+        summary: safeSummary,
+        topics: safeTopics,
+        createdAt: nowIso,
+      };
+      const demoChunks: KnowledgeChunkRecord[] = cleanChunks.map((c) => ({
+        id: makeSafeId('demo-chunk'),
+        ownerId: 'demo',
+        sourceId: demoDocId,
+        sourceTitle: safeTitle,
+        sourceKind: 'document',
+        pageNumber: c.pageNumber,
+        chunkIndex: c.chunkIndex,
+        text: c.text,
+        embeddingModel: c.embeddingModel,
+        embedding: c.embedding,
+      }));
+      const { unique: uniqueDemoItems, skippedCount: demoSkipped } = deduplicateTaskCandidates(
+        payload.tasks.slice(0, 40),
+        ({ item }) => ({ title: item.title, dueDate: item.dueDate }),
+        tasks
+      );
+      if (demoSkipped > 0) {
+        pushToast('info', `Skipped ${demoSkipped} duplicate mission(s) already in your workspace.`);
+      }
+      const newMeta: Record<string, TaskMissionMeta> = {};
+      const demoTasks: TaskItem[] = uniqueDemoItems.map(({ item, prismNote }) => {
+        const id = makeSafeId('demo-doc-task');
+        const pageLabel =
+          item.pageReferences.length > 0 ? `Pages: ${item.pageReferences.join(', ')}` : 'Page: —';
+        const noteLines = [
+          `Source: ${safeTitle} (${pageLabel})`,
+          item.sourceExcerpt ? `Excerpt: ${item.sourceExcerpt}` : '',
+          item.requiredAction ? `Action: ${item.requiredAction}` : '',
+          prismNote ? `Priority check: ${prismNote}` : '',
+        ].filter(Boolean);
+        newMeta[id] = {
+          stage: 'reviewed',
+          aiReason: sanitizeString(prismNote || item.requiredAction || `Extracted from ${safeTitle}`, 240),
+          sourceLabel: safeTitle,
+          sourceType,
+          updatedAt: nowIso,
+        };
+        return {
+          id,
+          ownerId: 'demo',
+          title: sanitizeString(item.title, 160) || 'Document task',
+          description: sanitizeString(item.description, 1000),
+          notes: sanitizeString(noteLines.join('\n'), 2000),
+          priority: item.priority,
+          status: 'pending',
+          category: item.category,
+          dueDate: sanitizeDateKey(item.dueDate),
+          dueTime: sanitizeTimeKey(item.dueTime),
+          reminderTime: '',
+          reminderStatus: 'none',
+          estimatedMinutes: Math.max(0, Math.min(1440, Math.round(item.estimatedMinutes || 30))),
+          subtasks: [],
+          completedDateKey: '',
+          isDemo: true,
+        };
+      });
+
+      setDocumentSources((prev) => [demoDoc, ...prev]);
+      setKnowledgeChunks((prev) => [...demoChunks, ...prev]);
+      setTasks((prev) => [...demoTasks, ...prev]);
+      persistMissionMeta((prev) => ({ ...prev, ...newMeta }));
+
+      let planSaved = false;
+      if (payload.plan && payload.plan.dailySlots.length > 0) {
+        const cleanSlots = sanitizeSlots(payload.plan.dailySlots);
+        if (cleanSlots.length > 0 && payload.plan.availableEnd > payload.plan.availableStart) {
+          setDailyPlans((prev) => [
+            {
+              id: makeSafeId('demo-plan'),
+              ownerId: 'demo',
+              planTitle: sanitizeString(payload.plan!.planTitle, 160) || `${safeTitle} plan`,
+              summary: sanitizeString(payload.plan!.summary, 1200),
+              targetDate: sanitizeDateKey(payload.plan!.targetDate) || todayDateKey(),
+              availableStart: sanitizeTimeKey(payload.plan!.availableStart) || '09:00',
+              availableEnd: sanitizeTimeKey(payload.plan!.availableEnd) || '18:00',
+              slots: cleanSlots,
+              accepted: true,
+              isDemo: true,
+            },
+            ...prev,
+          ]);
+          planSaved = true;
+        }
+      }
+
+      return {
+        savedTaskCount: demoTasks.length,
+        savedChunkCount: demoChunks.length,
+        planSaved,
+      };
+    }
+
+    // Authenticated Firestore write (all writes strictly gated by user approval & batched < 450)
+    const docRef = doc(collection(db, 'documentSources'));
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+    ops.push((batch) =>
+      batch.set(docRef, {
+        ownerId: user.uid,
+        title: safeTitle,
+        filename: safeFilename,
+        docType: payload.document.docType,
+        subject: safeSubject,
+        jobId: safeJobId,
+        status: cleanChunks.some((c) => c.embedding.length === 768) ? 'indexed' : 'approved',
+        pageCount: safePageCount,
+        chunkCount: cleanChunks.length,
+        summary: safeSummary,
+        topics: safeTopics,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    for (const chunk of cleanChunks) {
+      const chunkRef = doc(collection(db, 'knowledgeChunks'));
+      ops.push((batch) =>
+        batch.set(chunkRef, {
+          ownerId: user.uid,
+          sourceId: docRef.id,
+          sourceTitle: safeTitle,
+          sourceKind: 'document',
+          pageNumber: chunk.pageNumber,
+          chunkIndex: chunk.chunkIndex,
+          text: chunk.text,
+          embeddingModel: chunk.embeddingModel,
+          embedding: chunk.embedding,
+          createdAt: serverTimestamp(),
+        })
+      );
+    }
+
+    const { unique: approvedTasks, skippedCount: authSkipped } = deduplicateTaskCandidates(
+      payload.tasks.slice(0, 40),
+      ({ item }) => ({ title: item.title, dueDate: item.dueDate }),
+      tasks
+    );
+    if (authSkipped > 0) {
+      pushToast('info', `Skipped ${authSkipped} duplicate mission(s) already in your workspace.`);
+    }
+    const newMeta: Record<string, TaskMissionMeta> = {};
+    for (const { item, prismNote } of approvedTasks) {
+      const taskRef = doc(collection(db, 'tasks'));
+      const pageLabel =
+        item.pageReferences.length > 0 ? `Pages: ${item.pageReferences.join(', ')}` : 'Page: —';
+      const noteLines = [
+        `Source: ${safeTitle} (${pageLabel})`,
+        item.sourceExcerpt ? `Excerpt: ${item.sourceExcerpt}` : '',
+        item.requiredAction ? `Action: ${item.requiredAction}` : '',
+        prismNote ? `Priority check: ${prismNote}` : '',
+      ].filter(Boolean);
+
+      ops.push((batch) =>
+        batch.set(taskRef, {
+          ownerId: user.uid,
+          title: sanitizeString(item.title, 160) || 'Document task',
+          description: sanitizeString(item.description, 1000),
+          notes: sanitizeString(noteLines.join('\n'), 2000),
+          priority: item.priority,
+          status: 'pending',
+          category: item.category,
+          dueDate: sanitizeDateKey(item.dueDate),
+          dueTime: sanitizeTimeKey(item.dueTime),
+          reminderTime: '',
+          reminderStatus: 'none',
+          estimatedMinutes: Math.max(0, Math.min(1440, Math.round(item.estimatedMinutes || 30))),
+          subtasks: [],
+          completedDateKey: '',
+          isDemo: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+
+      newMeta[taskRef.id] = {
+        stage: 'reviewed',
+        aiReason: sanitizeString(prismNote || item.requiredAction || `Extracted from ${safeTitle}`, 240),
+        sourceLabel: safeTitle,
+        sourceType,
+        updatedAt: nowIso,
+      };
+    }
+
+    let planSaved = false;
+    if (payload.plan && payload.plan.dailySlots.length > 0) {
+      const cleanSlots = sanitizeSlots(payload.plan.dailySlots);
+      const start = sanitizeTimeKey(payload.plan.availableStart) || '09:00';
+      const end = sanitizeTimeKey(payload.plan.availableEnd) || '18:00';
+      if (cleanSlots.length > 0 && end > start) {
+        const planRef = doc(collection(db, 'dailyPlans'));
+        ops.push((batch) =>
+          batch.set(planRef, {
+            ownerId: user.uid,
+            planTitle: sanitizeString(payload.plan!.planTitle, 160) || `${safeTitle} plan`,
+            summary: sanitizeString(payload.plan!.summary, 1200),
+            targetDate: sanitizeDateKey(payload.plan!.targetDate) || todayDateKey(),
+            availableStart: start,
+            availableEnd: end,
+            slots: cleanSlots,
+            accepted: true,
+            isDemo: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+        planSaved = true;
+      }
+    }
+
+    const BATCH_CHUNK = 400;
+    try {
+      for (let i = 0; i < ops.length; i += BATCH_CHUNK) {
+        const batch = writeBatch(db);
+        for (const op of ops.slice(i, i + BATCH_CHUNK)) {
+          op(batch);
+        }
+        await batch.commit();
+      }
+      persistMissionMeta((prev) => ({ ...prev, ...newMeta }));
+      return {
+        savedTaskCount: approvedTasks.length,
+        savedChunkCount: cleanChunks.length,
+        planSaved,
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'documentSources');
+      throw err;
+    }
+  };
+
+  const handleDeleteDocumentSource = async (docId: string) => {
+    const relatedChunks = knowledgeChunks.filter((c) => c.sourceId === docId);
+    if (isDemoMode || !user) {
+      setDocumentSources((prev) => prev.filter((d) => d.id !== docId));
+      setKnowledgeChunks((prev) => prev.filter((c) => c.sourceId !== docId));
+      pushToast('info', 'Removed document and its memory chunks.');
+      return;
+    }
+    try {
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [
+        (batch) => batch.delete(doc(db, 'documentSources', docId)),
+        ...relatedChunks.map((chunk) => (batch: ReturnType<typeof writeBatch>) =>
+          batch.delete(doc(db, 'knowledgeChunks', chunk.id))
+        ),
+      ];
+      const BATCH_CHUNK = 400;
+      for (let i = 0; i < ops.length; i += BATCH_CHUNK) {
+        const batch = writeBatch(db);
+        for (const op of ops.slice(i, i + BATCH_CHUNK)) {
+          op(batch);
+        }
+        await batch.commit();
+      }
+      pushToast('success', 'Deleted document and cleared its indexed memory.');
+    } catch (err) {
+      pushToast('error', formatFirestoreErrorMessage(err));
+      try {
+        handleFirestoreError(err, OperationType.DELETE, `documentSources/${docId}`);
+      } catch {
+        // Already surfaced via toast
+      }
+    }
+  };
+
+  const handleIndexExistingTasks = async (): Promise<number> => {
+    if (isDemoMode || !user) {
+      pushToast('info', 'Sign in with Google and configure SARVAM_API_KEY to index tasks for semantic search.');
+      return 0;
+    }
+    const alreadyIndexedTaskIds = new Set(
+      knowledgeChunks
+        .filter((c) => c.sourceKind === 'task' && c.embedding.length === 768)
+        .map((c) => c.sourceId)
+    );
+    const pendingToIndex = tasks
+      .filter((t) => t.status === 'pending' && !alreadyIndexedTaskIds.has(t.id))
+      .slice(0, 25);
+
+    if (pendingToIndex.length === 0) {
+      return 0;
+    }
+
+    const embedItems = pendingToIndex.map((task, idx) => ({
+      title: sanitizeString(task.title, 160) || 'Task',
+      text: sanitizeString(
+        [
+          task.title,
+          task.description,
+          task.notes,
+          `Category: ${task.category}`,
+          `Priority: ${task.priority}`,
+          task.dueDate ? `Due: ${task.dueDate}` : '',
+        ]
+          .filter(Boolean)
+          .join(' | '),
+        1500
+      ),
+      pageNumber: 0,
+      chunkIndex: idx,
+    }));
+
+    const result = await generateChunkEmbeddings(embedItems);
+    const batch = writeBatch(db);
+    let saved = 0;
+
+    pendingToIndex.forEach((task, idx) => {
+      const vec = result.vectors[idx];
+      if (!Array.isArray(vec) || vec.length !== 768) return;
+      const chunkRef = doc(collection(db, 'knowledgeChunks'));
+      batch.set(chunkRef, {
+        ownerId: user.uid,
+        sourceId: task.id,
+        sourceTitle: sanitizeString(task.title, 160) || 'Task',
+        sourceKind: 'task',
+        pageNumber: 0,
+        chunkIndex: 0,
+        text: embedItems[idx].text,
+        embeddingModel: sanitizeString(result.model, 64) || 'embeddinggemma-2',
+        embedding: vec,
+        createdAt: serverTimestamp(),
+      });
+      saved++;
+    });
+
+    if (saved > 0) {
+      await batch.commit();
+    }
+    return saved;
+  };
+
+  const handleSaveStudyCapsule = async (capsule: {
+    sourceKind: StudyCapsuleSourceKind;
+    sourceTitle: string;
+    title: string;
+    language: SupportedLanguageCode;
+    speaker: BulbulSpeakerId;
+    scriptText: string;
+    durationEstimateSec: number;
+  }) => {
+    const cleanSourceTitle = sanitizeString(capsule.sourceTitle, 160) || 'Study Topic';
+    const cleanTitle = sanitizeString(capsule.title, 160) || 'Study Capsule';
+    const cleanScript = sanitizeString(capsule.scriptText, 4000);
+    const safeDuration = Math.max(1, Math.min(900, Math.round(capsule.durationEstimateSec || 30)));
+    if (!cleanScript) return;
+
+    if (isDemoMode || !user) {
+      const nowIso = new Date().toISOString();
+      const demoItem: StudyCapsuleRecord = {
+        id: makeSafeId('demo-cap'),
+        ownerId: 'demo',
+        sourceKind: capsule.sourceKind,
+        sourceTitle: cleanSourceTitle,
+        title: cleanTitle,
+        language: capsule.language,
+        speaker: capsule.speaker,
+        scriptText: cleanScript,
+        durationEstimateSec: safeDuration,
+        isDemo: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      setStudyCapsules((prev) => [demoItem, ...prev]);
+      pushToast('success', 'Study Capsule saved locally for this demo session.');
+      return;
+    }
+
+    try {
+      await addDoc(collection(db, 'studyCapsules'), {
+        ownerId: user.uid,
+        sourceKind: capsule.sourceKind,
+        sourceTitle: cleanSourceTitle,
+        title: cleanTitle,
+        language: capsule.language,
+        speaker: capsule.speaker,
+        scriptText: cleanScript,
+        durationEstimateSec: safeDuration,
+        isDemo: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      pushToast('success', 'Study Capsule saved to your account.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'studyCapsules');
+    }
+  };
+
+  const handleDeleteStudyCapsule = async (capsuleId: string) => {
+    if (isDemoMode || !user) {
+      setStudyCapsules((prev) => prev.filter((c) => c.id !== capsuleId));
+      pushToast('info', 'Removed Study Capsule.');
+      return;
+    }
+    try {
+      await deleteDoc(doc(db, 'studyCapsules', capsuleId));
+      pushToast('info', 'Deleted Study Capsule.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'studyCapsules');
+    }
+  };
+
+  const handleSaveDubbingJob = async (job: {
+    jobId: string;
+    jobName: string;
+    mediaType: 'video' | 'audio';
+    sourceLanguage: string;
+    targetLanguages: string[];
+    exportOptions: Array<'video' | 'audio' | 'audio_vocals' | 'srt' | 'vtt'>;
+    status: DubbingJobRecord['status'];
+    progress: number;
+    currentStep: string;
+    rightsAttested: true;
+    outputCount: number;
+  }) => {
+    const safeJobId = job.jobId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+    if (!safeJobId) return;
+
+    if (isDemoMode || !user) {
+      setDubbingJobs((prev) => {
+        const exists = prev.some((d) => d.id === safeJobId);
+        const item: DubbingJobRecord = {
+          id: safeJobId,
+          ownerId: 'demo',
+          jobId: safeJobId,
+          jobName: sanitizeString(job.jobName, 160) || 'Dubbing Job',
+          mediaType: job.mediaType,
+          sourceLanguage: job.sourceLanguage.slice(0, 16),
+          targetLanguages: job.targetLanguages.slice(0, 12),
+          exportOptions: job.exportOptions.slice(0, 5),
+          status: job.status,
+          progress: Math.max(0, Math.min(100, Math.round(job.progress))),
+          currentStep: sanitizeString(job.currentStep, 120),
+          rightsAttested: true,
+          outputCount: Math.max(0, Math.min(60, Math.round(job.outputCount))),
+        };
+        return exists ? prev.map((d) => (d.id === safeJobId ? item : d)) : [item, ...prev];
+      });
+      return;
+    }
+
+    const ref = doc(db, 'dubbingJobs', safeJobId);
+    const existsLocally = dubbingJobs.some((d) => d.id === safeJobId);
+    try {
+      let exists = existsLocally;
+      if (!exists) {
+        const snap = await getDoc(ref);
+        exists = snap.exists();
+      }
+      if (exists) {
+        await updateDoc(ref, {
+          status: job.status,
+          progress: Math.max(0, Math.min(100, Math.round(job.progress))),
+          currentStep: sanitizeString(job.currentStep, 120),
+          outputCount: Math.max(0, Math.min(60, Math.round(job.outputCount))),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          ownerId: user.uid,
+          jobId: safeJobId,
+          jobName: sanitizeString(job.jobName, 160) || 'Dubbing Job',
+          mediaType: job.mediaType,
+          sourceLanguage: job.sourceLanguage.slice(0, 16),
+          targetLanguages: job.targetLanguages.slice(0, 12),
+          exportOptions: job.exportOptions.slice(0, 5),
+          status: job.status,
+          progress: Math.max(0, Math.min(100, Math.round(job.progress))),
+          currentStep: sanitizeString(job.currentStep, 120),
+          rightsAttested: true,
+          outputCount: Math.max(0, Math.min(60, Math.round(job.outputCount))),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(err, existsLocally ? OperationType.UPDATE : OperationType.CREATE, 'dubbingJobs');
+    }
+  };
+
+  const handleDeleteDubbingJob = async (jobDocId: string) => {
+    if (isDemoMode || !user) {
+      setDubbingJobs((prev) => prev.filter((j) => j.id !== jobDocId));
+      pushToast('info', 'Removed dubbing job record.');
+      return;
+    }
+    try {
+      await deleteDoc(doc(db, 'dubbingJobs', jobDocId));
+      pushToast('info', 'Deleted dubbing job record.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'dubbingJobs');
+    }
+  };
+
   const scheduledReminderTasks = useMemo(
     () => getDisplayableReminderTasks(tasks),
     [tasks]
@@ -1473,18 +2212,28 @@ function TaskSaathiApp() {
 
   const demoTaskCount = useMemo(() => tasks.filter((t) => t.isDemo).length, [tasks]);
 
+  const t = getLocaleStrings(preferences.preferredLanguage);
+  const handleSelectUiLanguage = (code: UserPreferences['preferredLanguage']) => {
+    void handleUpdatePreferences({ preferredLanguage: code });
+    pushToast('info', getLocaleStrings(code).notifications.languageUpdated);
+  };
+
   if (!authReady) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
-        <div className="text-sm text-slate-500 dark:text-slate-400">Loading TaskSaathi...</div>
-      </div>
+      <I18nProvider language={preferences.preferredLanguage}>
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+          <div className="text-sm text-slate-500 dark:text-slate-400">{t.app.loading}</div>
+        </div>
+      </I18nProvider>
     );
   }
 
   if (!user && !isDemoMode) {
     return (
-      <>
+      <I18nProvider language={preferences.preferredLanguage}>
         <AuthView
+          language={preferences.preferredLanguage}
+          onChangeLanguage={handleSelectUiLanguage}
           onSignInGoogle={handleSignInGoogle}
           onTryDemo={handleEnterDemo}
           signingIn={signingIn}
@@ -1492,25 +2241,27 @@ function TaskSaathiApp() {
         />
         <ToastStack
           toasts={toasts}
-          onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+          onDismiss={(id) => setToasts((prev) => prev.filter((toast) => toast.id !== id))}
         />
-      </>
+      </I18nProvider>
     );
   }
 
-  const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label || 'Dashboard';
+  const getNavLabel = (id: NavTab): string => t.nav[id];
+  const activeNavLabel = getNavLabel(activeTab);
   const primaryMobileNav = NAV_ITEMS.slice(0, 4);
 
   return (
+    <I18nProvider language={preferences.preferredLanguage}>
     <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Desktop Dark Navy Sidebar */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 bg-[#0B1224] text-slate-200 border-r border-slate-800/80 shrink-0 sticky top-0 h-screen">
         <div className="px-6 py-6 border-b border-slate-800/80">
           <div className="font-display text-xl font-bold tracking-tight text-white">
-            TaskSaathi
+            {t.app.name}
           </div>
           <p className="text-[11px] text-violet-300 mt-1">
-            Multilingual AI Mission Assistant
+            {t.app.tagline}
           </p>
         </div>
 
@@ -1530,7 +2281,7 @@ function TaskSaathiApp() {
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
-                <span>{item.label}</span>
+                <span className="truncate">{getNavLabel(item.id)}</span>
               </button>
             );
           })}
@@ -1542,8 +2293,8 @@ function TaskSaathiApp() {
             onClick={() => setCoachOpen(true)}
             className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold transition-colors whitespace-nowrap"
           >
-            <HeartHandshake className="w-4 h-4 text-violet-400" />
-            I&apos;m Procrastinating
+            <HeartHandshake className="w-4 h-4 text-violet-400 shrink-0" />
+            <span className="truncate">{t.nav.procrastinating}</span>
           </button>
           <div className="flex items-center gap-3 pt-1 px-1">
             {user?.photoURL ? (
@@ -1560,10 +2311,10 @@ function TaskSaathiApp() {
             )}
             <div className="min-w-0">
               <p className="text-xs font-semibold text-white truncate">
-                {user?.displayName || 'Demo Preview'}
+                {user?.displayName || t.app.demoPreview}
               </p>
               <p className="text-[11px] text-slate-400 truncate">
-                {user ? user.email : 'Local mode'}
+                {user ? user.email : t.app.localMode}
               </p>
             </div>
           </div>
@@ -1576,30 +2327,36 @@ function TaskSaathiApp() {
         <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <span className="lg:hidden font-display text-base font-bold text-slate-900 dark:text-white whitespace-nowrap shrink-0">
-              TaskSaathi
+              {t.app.name}
             </span>
             <span className="hidden lg:inline text-sm font-medium text-slate-600 dark:text-slate-300 truncate">
               {activeNavLabel}
             </span>
             {isDemoMode && (
               <span className="text-xs font-medium text-amber-700 dark:text-amber-300 whitespace-nowrap shrink-0">
-                · Demo Preview
+                · {t.app.demoPreview}
               </span>
             )}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <LanguageSelector
+              value={preferences.preferredLanguage}
+              onChange={handleSelectUiLanguage}
+              ariaLabel={t.nav.languageLabel}
+              compact
+            />
             <button
               type="button"
               onClick={() => setRemindersDrawerOpen(true)}
-              aria-label="Open reminders"
+              aria-label={t.nav.reminders}
               className="relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
             >
               <Bell className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Reminders</span>
-              {scheduledReminderTasks.filter((t) => t.status === 'pending' && t.reminderStatus === 'scheduled').length > 0 && (
+              <span className="hidden sm:inline">{t.nav.reminders}</span>
+              {scheduledReminderTasks.filter((task) => task.status === 'pending' && task.reminderStatus === 'scheduled').length > 0 && (
                 <span className="font-mono text-[11px] font-semibold text-violet-700 dark:text-violet-400 tabular-nums">
-                  {scheduledReminderTasks.filter((t) => t.status === 'pending' && t.reminderStatus === 'scheduled').length}
+                  {scheduledReminderTasks.filter((task) => task.status === 'pending' && task.reminderStatus === 'scheduled').length}
                 </span>
               )}
             </button>
@@ -1610,7 +2367,7 @@ function TaskSaathiApp() {
                 onClick={handleSignInGoogle}
                 className="px-3 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-800 text-white text-xs font-semibold whitespace-nowrap"
               >
-                Sign in
+                {t.app.signIn}
               </button>
             )}
           </div>
@@ -1660,6 +2417,23 @@ function TaskSaathiApp() {
                     setActiveTab('voice');
                   }}
                   onError={(msg) => pushToast('error', msg)}
+                />
+              )}
+
+              {activeTab === 'intelligence' && (
+                <DocIntelligenceView
+                  ownerId={user?.uid || 'demo'}
+                  tasks={tasks}
+                  documents={documentSources}
+                  knowledgeChunks={knowledgeChunks}
+                  preferences={preferences}
+                  sarvamConfigured={Boolean(health?.sarvamConfigured)}
+                  isDemoMode={isDemoMode}
+                  onApproveAndSave={handleApproveDocIntelligence}
+                  onDeleteDocument={handleDeleteDocumentSource}
+                  onIndexExistingTasks={handleIndexExistingTasks}
+                  onNavigateTab={(tab) => setActiveTab(tab)}
+                  onToast={pushToast}
                 />
               )}
 
@@ -1749,6 +2523,10 @@ function TaskSaathiApp() {
               {activeTab === 'voice' && (
                 <VoiceView
                   tasks={tasks}
+                  documents={documentSources}
+                  knowledgeChunks={knowledgeChunks}
+                  focusSessions={focusSessions}
+                  preferences={preferences}
                   language={preferences.preferredLanguage}
                   speaker={preferences.ttsSpeaker}
                   sarvamConfigured={Boolean(health?.sarvamConfigured)}
@@ -1761,6 +2539,39 @@ function TaskSaathiApp() {
                   }}
                   onConfirmAddTask={handleVoiceConfirmAddTask}
                   onConfirmCompleteTask={handleVoiceConfirmCompleteTask}
+                  onApproveAgentProposal={handleApproveAgentProposal}
+                  onToast={pushToast}
+                />
+              )}
+
+              {activeTab === 'operator' && (
+                <MissionOperatorView
+                  tasks={tasks}
+                  documents={documentSources}
+                  knowledgeChunks={knowledgeChunks}
+                  focusSessions={focusSessions}
+                  preferences={preferences}
+                  isDemoMode={isDemoMode}
+                  onApproveProposal={handleApproveAgentProposal}
+                  onToast={pushToast}
+                />
+              )}
+
+              {activeTab === 'studio' && (
+                <CreativeStudioView
+                  tasks={tasks}
+                  focusSessions={focusSessions}
+                  documents={documentSources}
+                  capsules={studyCapsules}
+                  dubbingJobs={dubbingJobs}
+                  defaultLanguage={preferences.preferredLanguage}
+                  defaultSpeaker={preferences.ttsSpeaker}
+                  sarvamConfigured={Boolean(health?.sarvamConfigured)}
+                  isDemoMode={isDemoMode}
+                  onSaveCapsule={handleSaveStudyCapsule}
+                  onDeleteCapsule={handleDeleteStudyCapsule}
+                  onSaveDubbingJob={handleSaveDubbingJob}
+                  onDeleteDubbingJob={handleDeleteDubbingJob}
                   onToast={pushToast}
                 />
               )}
@@ -1827,7 +2638,7 @@ function TaskSaathiApp() {
               }`}
             >
               <Icon className="w-4 h-4" />
-              <span className="truncate">{item.label.split(' ')[0]}</span>
+              <span className="truncate">{getNavLabel(item.id).split(' ')[0]}</span>
             </button>
           );
         })}
@@ -1835,13 +2646,13 @@ function TaskSaathiApp() {
           type="button"
           onClick={() => setMobileMoreOpen(true)}
           className={`flex flex-col items-center justify-center gap-1 text-[10px] font-medium ${
-            ['voice', 'focus', 'insights', 'settings'].includes(activeTab)
+            ['planner', 'voice', 'operator', 'studio', 'focus', 'insights', 'settings'].includes(activeTab)
               ? 'text-violet-700 dark:text-violet-400'
               : 'text-slate-500 dark:text-slate-400'
           }`}
         >
           <Menu className="w-4 h-4" />
-          <span>More</span>
+          <span>{t.nav.moreTools.split(' ')[0]}</span>
         </button>
       </nav>
 
@@ -1856,8 +2667,8 @@ function TaskSaathiApp() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between pb-2 mb-1 border-b border-slate-100 dark:border-slate-800">
-              <span className="font-display font-semibold text-sm">More Tools</span>
-              <button type="button" onClick={() => setMobileMoreOpen(false)} aria-label="Close menu" className="p-1">
+              <span className="font-display font-semibold text-sm">{t.nav.moreTools}</span>
+              <button type="button" onClick={() => setMobileMoreOpen(false)} aria-label={t.common.close} className="p-1">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1874,7 +2685,7 @@ function TaskSaathiApp() {
                   className="w-full flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-medium"
                 >
                   <Icon className="w-4 h-4 text-violet-700 dark:text-violet-400" />
-                  <span>{item.label}</span>
+                  <span>{getNavLabel(item.id)}</span>
                 </button>
               );
             })}
@@ -1887,7 +2698,7 @@ function TaskSaathiApp() {
               className="w-full flex items-center gap-3 px-4 py-3 rounded-xl bg-violet-50 dark:bg-violet-950/40 text-violet-800 dark:text-violet-300 text-sm font-semibold"
             >
               <HeartHandshake className="w-4 h-4" />
-              <span>I&apos;m Procrastinating</span>
+              <span>{t.nav.procrastinating}</span>
             </button>
           </div>
         </div>
@@ -1904,11 +2715,11 @@ function TaskSaathiApp() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <h2 className="font-display text-base font-semibold">Reminders</h2>
+              <h2 className="font-display text-base font-semibold">{t.nav.reminders}</h2>
               <button
                 type="button"
                 onClick={() => setRemindersDrawerOpen(false)}
-                aria-label="Close reminders"
+                aria-label={t.common.close}
                 className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white"
               >
                 <X className="w-5 h-5" />
@@ -1957,6 +2768,8 @@ function TaskSaathiApp() {
         open={taskModalOpen}
         initialTask={editingTask}
         saving={savingTask}
+        isDemoMode={isDemoMode}
+        onToast={pushToast}
         onClose={() => {
           setTaskModalOpen(false);
           setEditingTask(null);
@@ -1977,9 +2790,9 @@ function TaskSaathiApp() {
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title="Delete task?"
+        title={t.tasks.deleteTask}
         message={`"${deleteTarget?.title || ''}" will be permanently removed from your workspace.`}
-        confirmLabel="Delete Task"
+        confirmLabel={t.common.delete}
         destructive
         busy={confirmBusy}
         onConfirm={confirmDeleteTask}
@@ -1988,9 +2801,9 @@ function TaskSaathiApp() {
 
       <ConfirmDialog
         open={clearHistoryOpen}
-        title="Clear focus session history?"
+        title={t.focus.clearHistory}
         message="This will remove all saved Pomodoro focus sessions from your account. Your tasks will not be affected."
-        confirmLabel="Clear History"
+        confirmLabel={t.common.clear}
         destructive
         busy={confirmBusy}
         onConfirm={confirmClearFocusHistory}
@@ -1999,9 +2812,10 @@ function TaskSaathiApp() {
 
       <ToastStack
         toasts={toasts}
-        onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        onDismiss={(id) => setToasts((prev) => prev.filter((toast) => toast.id !== id))}
       />
     </div>
+    </I18nProvider>
   );
 }
 

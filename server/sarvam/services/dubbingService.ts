@@ -9,7 +9,105 @@ import {
   SarvamApiError,
   uploadToSarvamSignedUrl,
 } from '../httpClient.ts';
-import type { DubbingJobCreateRequest, DubbingJobCreateResponse } from '../types.ts';
+import type {
+  DubbingExportArtifact,
+  DubbingJobCreateRequest,
+  DubbingJobCreateResponse,
+  DubbingLiveStatusNormalized,
+} from '../types.ts';
+
+interface OwnedDubbingJobEntry {
+  jobId: string;
+  ownerId: string;
+  uploadUrl: string | null;
+  status: string;
+  rightsAttested: boolean;
+  mediaType: 'video' | 'audio';
+  createdAtMs: number;
+}
+
+const MAX_OWNED_DUBBING_REGISTRY = 500;
+const ownedDubbingJobs = new Map<string, OwnedDubbingJobEntry>();
+
+function pruneOwnedDubbingRegistry(): void {
+  if (ownedDubbingJobs.size <= MAX_OWNED_DUBBING_REGISTRY) return;
+  const entries = Array.from(ownedDubbingJobs.values()).sort((a, b) => a.createdAtMs - b.createdAtMs);
+  const removeCount = entries.length - MAX_OWNED_DUBBING_REGISTRY;
+  for (let i = 0; i < removeCount; i += 1) {
+    ownedDubbingJobs.delete(entries[i].jobId);
+  }
+}
+
+export function registerOwnedDubbingJob(entry: OwnedDubbingJobEntry): void {
+  ownedDubbingJobs.set(entry.jobId, entry);
+  pruneOwnedDubbingRegistry();
+}
+
+export function assertDubbingJobOwnership(
+  jobId: string,
+  ownerId: string,
+  options: { requireRegistered?: boolean } = {}
+): OwnedDubbingJobEntry | null {
+  const existing = ownedDubbingJobs.get(jobId) ?? null;
+  if (!existing) {
+    if (options.requireRegistered) {
+      throw new SarvamApiError(
+        'Dubbing job was not found for your account or its upload session expired. Please create a new dubbing job.',
+        404,
+        'DUBBING_JOB_NOT_FOUND',
+        'invalid_request'
+      );
+    }
+    return null;
+  }
+  if (existing.ownerId !== ownerId) {
+    throw new SarvamApiError(
+      'You do not have permission to access this dubbing job.',
+      403,
+      'FORBIDDEN',
+      'auth_failed'
+    );
+  }
+  return existing;
+}
+
+export function clearDubbingRegistryForTests(): void {
+  ownedDubbingJobs.clear();
+}
+
+/**
+ * Builds the sanitized upstream JSON payload for Sarvam Content Studio Dubbing API.
+ * Third-party voice cloning is permanently disabled (`voice_cloning: false`).
+ */
+export function buildDubbingJobPayload(params: DubbingJobCreateRequest): Record<string, unknown> {
+  if (params.rightsAttested !== true) {
+    throw new SarvamApiError(
+      'You must confirm ownership or permission to localize this media before creating a dubbing job.',
+      400,
+      'RIGHTS_ATTESTATION_REQUIRED',
+      'invalid_request'
+    );
+  }
+
+  const exportOptions =
+    Array.isArray(params.exportOptions) && params.exportOptions.length > 0
+      ? params.exportOptions
+      : (['video', 'srt'] as const);
+
+  return {
+    job_name: params.name,
+    name: params.name,
+    source_language_code: params.sourceLanguage,
+    src_lang: params.sourceLanguage,
+    target_language_codes: params.targetLanguages,
+    target_langs: params.targetLanguages,
+    media_type: params.mediaType ?? 'video',
+    export_options: exportOptions,
+    // Security & privacy invariant: never enable third-party voice cloning.
+    voice_cloning: false,
+    ...(params.presetSpeaker ? { speaker: params.presetSpeaker } : {}),
+  };
+}
 
 /**
  * Content Studio Dubbing API (`https://api.sarvam.ai/dubbing/jobs`).
@@ -17,20 +115,18 @@ import type { DubbingJobCreateRequest, DubbingJobCreateResponse } from '../types
  * and never receive Sarvam API credentials.
  */
 export async function createDubbingJob(
-  params: DubbingJobCreateRequest
+  params: DubbingJobCreateRequest,
+  ownerId?: string
 ): Promise<DubbingJobCreateResponse> {
+  const payload = buildDubbingJobPayload(params);
+
   const response = await requestSarvamApi({
     productId: 'studio_dubbing',
     hostGroup: 'api',
     url: SARVAM_ECOSYSTEM_ENDPOINTS.dubbingJobs,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      name: params.name,
-      source_language: params.sourceLanguage,
-      target_languages: params.targetLanguages,
-      media_type: params.mediaType ?? 'video',
-    }),
+    body: JSON.stringify(payload),
     timeoutMs: 25_000,
     retryTransient: false,
   });
@@ -40,8 +136,9 @@ export async function createDubbingJob(
     id?: string;
     upload_url?: string;
     status?: string;
+    data?: { job_id?: string; upload_url?: string; status?: string };
   };
-  const jobId = data.job_id ?? data.id;
+  const jobId = data.job_id ?? data.id ?? data.data?.job_id;
   if (typeof jobId !== 'string' || !jobId.trim()) {
     throw new SarvamApiError(
       'Dubbing API did not return a valid job identifier.',
@@ -51,16 +148,37 @@ export async function createDubbingJob(
     );
   }
 
+  const rawUploadUrl = data.upload_url ?? data.data?.upload_url;
   let safeUploadUrl: string | null = null;
-  if (typeof data.upload_url === 'string' && isTrustedSignedTransferUrl(data.upload_url)) {
-    safeUploadUrl = validateSarvamSignedTransferUrl(data.upload_url).href;
+  if (typeof rawUploadUrl === 'string' && isTrustedSignedTransferUrl(rawUploadUrl)) {
+    safeUploadUrl = validateSarvamSignedTransferUrl(rawUploadUrl).href;
+  }
+
+  const status =
+    typeof data.status === 'string'
+      ? data.status
+      : typeof data.data?.status === 'string'
+      ? data.data.status
+      : 'created';
+
+  if (ownerId) {
+    registerOwnedDubbingJob({
+      jobId: jobId.trim(),
+      ownerId,
+      uploadUrl: safeUploadUrl,
+      status,
+      rightsAttested: true,
+      mediaType: params.mediaType ?? 'video',
+      createdAtMs: Date.now(),
+    });
   }
 
   return {
     jobId: jobId.trim(),
     uploadUrlValidated: safeUploadUrl !== null,
     uploadUrl: safeUploadUrl,
-    status: typeof data.status === 'string' ? data.status : 'created',
+    status,
+    voiceCloning: false,
   };
 }
 
@@ -76,7 +194,55 @@ export async function uploadDubbingMedia(params: {
   });
 }
 
-export async function startDubbingJob(jobId: string): Promise<Record<string, unknown>> {
+export async function uploadDubbingMediaForOwner(params: {
+  ownerId: string;
+  jobId: string;
+  bytes: Uint8Array;
+  contentType: string;
+}): Promise<{ jobId: string; uploaded: true; status: 'uploaded' }> {
+  const entry = assertDubbingJobOwnership(params.jobId, params.ownerId, {
+    requireRegistered: true,
+  })!;
+  if (!entry.rightsAttested) {
+    throw new SarvamApiError(
+      'Media rights attestation is required before uploading.',
+      400,
+      'RIGHTS_ATTESTATION_REQUIRED',
+      'invalid_request'
+    );
+  }
+  if (!entry.uploadUrl || !isTrustedSignedTransferUrl(entry.uploadUrl)) {
+    throw new SarvamApiError(
+      'No valid signed upload destination was found for this dubbing job.',
+      409,
+      'UPLOAD_URL_UNAVAILABLE',
+      'invalid_request'
+    );
+  }
+
+  await uploadDubbingMedia({
+    signedUploadUrl: entry.uploadUrl,
+    bytes: params.bytes,
+    contentType: params.contentType,
+  });
+
+  entry.status = 'uploaded';
+  // Discard single-use signed upload URL after upload completes.
+  entry.uploadUrl = null;
+
+  return { jobId: entry.jobId, uploaded: true, status: 'uploaded' };
+}
+
+export async function startDubbingJob(
+  jobId: string,
+  ownerId?: string
+): Promise<Record<string, unknown>> {
+  if (ownerId) {
+    const entry = assertDubbingJobOwnership(jobId, ownerId);
+    if (entry) {
+      entry.status = 'queued';
+    }
+  }
   const url = buildDubbingJobUrl(jobId, 'start');
   const response = await requestSarvamApi({
     productId: 'studio_dubbing',
@@ -89,7 +255,13 @@ export async function startDubbingJob(jobId: string): Promise<Record<string, unk
   return (await response.json()) as Record<string, unknown>;
 }
 
-export async function getDubbingLiveStatus(jobId: string): Promise<Record<string, unknown>> {
+export async function getDubbingLiveStatus(
+  jobId: string,
+  ownerId?: string
+): Promise<Record<string, unknown>> {
+  if (ownerId) {
+    assertDubbingJobOwnership(jobId, ownerId);
+  }
   const url = buildDubbingJobUrl(jobId, 'live-status');
   const response = await requestSarvamApi({
     productId: 'studio_dubbing',
@@ -102,13 +274,145 @@ export async function getDubbingLiveStatus(jobId: string): Promise<Record<string
   return (await response.json()) as Record<string, unknown>;
 }
 
+export function normalizeDubbingLiveStatus(
+  jobId: string,
+  raw: Record<string, unknown>
+): DubbingLiveStatusNormalized {
+  const inner =
+    raw.data && typeof raw.data === 'object' ? (raw.data as Record<string, unknown>) : raw;
+  const rawStatus =
+    typeof inner.status === 'string'
+      ? inner.status
+      : typeof raw.status === 'string'
+      ? raw.status
+      : 'in_progress';
+  const rawProgress =
+    typeof inner.progress === 'number'
+      ? inner.progress
+      : typeof inner.percent === 'number'
+      ? inner.percent
+      : rawStatus === 'completed'
+      ? 100
+      : 0;
+  const clampedProgress = Math.max(0, Math.min(100, Math.round(rawProgress)));
+  const currentStep =
+    typeof inner.current_step === 'string'
+      ? inner.current_step
+      : typeof inner.step === 'string'
+      ? inner.step
+      : rawStatus;
+  const errorMessage =
+    typeof inner.error === 'string'
+      ? inner.error
+      : typeof inner.message === 'string' && rawStatus === 'failed'
+      ? inner.message
+      : null;
+
+  return {
+    jobId,
+    status: rawStatus,
+    progress: clampedProgress,
+    currentStep,
+    errorMessage,
+    raw,
+  };
+}
+
+export async function getDubbingLiveStatusNormalized(
+  jobId: string,
+  ownerId?: string
+): Promise<DubbingLiveStatusNormalized> {
+  const raw = await getDubbingLiveStatus(jobId, ownerId);
+  const normalized = normalizeDubbingLiveStatus(jobId, raw);
+  if (ownerId) {
+    const entry = ownedDubbingJobs.get(jobId);
+    if (entry && entry.ownerId === ownerId) {
+      entry.status = normalized.status;
+    }
+  }
+  return normalized;
+}
+
+export function normalizeDubbingExports(
+  raw: Record<string, unknown>
+): { artifacts: DubbingExportArtifact[]; validatedDownloadUrls: string[] } {
+  const inner =
+    raw.data && typeof raw.data === 'object' ? (raw.data as Record<string, unknown>) : raw;
+  const rawExports = Array.isArray(inner.exports)
+    ? inner.exports
+    : Array.isArray(raw.exports)
+    ? raw.exports
+    : [];
+
+  const artifacts: DubbingExportArtifact[] = [];
+  const validatedDownloadUrls: string[] = [];
+
+  for (const item of rawExports) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const candidateUrl = typeof obj.download_url === 'string' ? obj.download_url : null;
+    const safeUrl =
+      candidateUrl && isTrustedSignedTransferUrl(candidateUrl)
+        ? validateSarvamSignedTransferUrl(candidateUrl).href
+        : null;
+    if (safeUrl) {
+      validatedDownloadUrls.push(safeUrl);
+    }
+    artifacts.push({
+      targetLanguage:
+        typeof obj.target_language === 'string'
+          ? obj.target_language
+          : typeof obj.target_lang === 'string'
+          ? obj.target_lang
+          : 'unknown',
+      exportType:
+        typeof obj.export_type === 'string'
+          ? obj.export_type
+          : typeof obj.type === 'string'
+          ? obj.type
+          : 'video',
+      status: typeof obj.status === 'string' ? obj.status : safeUrl ? 'completed' : 'pending',
+      downloadUrl: safeUrl,
+      validated: safeUrl !== null,
+    });
+  }
+
+  // Fallback top-level download_url if provider returns single deliverable
+  const topCandidate =
+    typeof inner.download_url === 'string'
+      ? inner.download_url
+      : typeof raw.download_url === 'string'
+      ? raw.download_url
+      : null;
+  if (topCandidate && isTrustedSignedTransferUrl(topCandidate)) {
+    const safeTop = validateSarvamSignedTransferUrl(topCandidate).href;
+    if (!validatedDownloadUrls.includes(safeTop)) {
+      validatedDownloadUrls.push(safeTop);
+      artifacts.push({
+        targetLanguage: 'multi',
+        exportType: 'video',
+        status: 'completed',
+        downloadUrl: safeTop,
+        validated: true,
+      });
+    }
+  }
+
+  return { artifacts, validatedDownloadUrls };
+}
+
 export async function getDubbingExportStatus(
-  jobId: string
+  jobId: string,
+  ownerId?: string
 ): Promise<{
   jobId: string;
+  artifacts: DubbingExportArtifact[];
   validatedDownloadUrls: string[];
   raw: Record<string, unknown>;
 }> {
+  if (ownerId) {
+    assertDubbingJobOwnership(jobId, ownerId);
+  }
   const url = buildDubbingJobUrl(jobId, 'export-status');
   const response = await requestSarvamApi({
     productId: 'studio_dubbing',
@@ -119,25 +423,7 @@ export async function getDubbingExportStatus(
     retryTransient: true,
   });
   const raw = (await response.json()) as Record<string, unknown>;
+  const { artifacts, validatedDownloadUrls } = normalizeDubbingExports(raw);
 
-  const validatedDownloadUrls: string[] = [];
-  if (typeof raw.download_url === 'string' && isTrustedSignedTransferUrl(raw.download_url)) {
-    validatedDownloadUrls.push(validateSarvamSignedTransferUrl(raw.download_url).href);
-  }
-  if (Array.isArray(raw.exports)) {
-    for (const item of raw.exports) {
-      if (
-        item &&
-        typeof item === 'object' &&
-        typeof (item as { download_url?: unknown }).download_url === 'string'
-      ) {
-        const candidate = (item as { download_url: string }).download_url;
-        if (isTrustedSignedTransferUrl(candidate)) {
-          validatedDownloadUrls.push(validateSarvamSignedTransferUrl(candidate).href);
-        }
-      }
-    }
-  }
-
-  return { jobId, validatedDownloadUrls, raw };
+  return { jobId, artifacts, validatedDownloadUrls, raw };
 }

@@ -2,15 +2,21 @@ import { useState } from 'react';
 import type { User } from 'firebase/auth';
 import { Bell, Database, LogOut, Moon, RefreshCw, Sun, Trash2, Volume2 } from 'lucide-react';
 import {
-  LANGUAGE_OPTIONS,
-  VERIFIED_SPEAKERS,
   type BulbulSpeakerId,
   type FirestoreConnectionStatus,
   type HealthStatus,
   type SupportedLanguageCode,
   type UserPreferences,
 } from '../types';
+import {
+  MULTILINGUAL_LANGUAGES,
+  getLanguageMeta,
+  getRecommendedSpeakersForLanguage,
+} from '../lib/languages';
 import { synthesizeSpeech } from '../lib/api';
+import { useI18n } from '../i18n';
+import { LanguageMatrix } from '../components/LanguageMatrix';
+import { SarvamIntegrationDashboard } from '../components/SarvamIntegrationDashboard';
 
 interface SettingsViewProps {
   user: User | null;
@@ -51,8 +57,13 @@ export function SettingsView({
   onClearAllHistory,
   onToast,
 }: SettingsViewProps) {
+  const { t } = useI18n();
   const [testingVoice, setTestingVoice] = useState(false);
   const [rechecking, setRechecking] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
+
+  const recommendedSpeakers = getRecommendedSpeakersForLanguage(preferences.preferredLanguage);
+  const activeLanguageMeta = getLanguageMeta(preferences.preferredLanguage);
 
   const handleToggleNotifications = async () => {
     try {
@@ -89,19 +100,17 @@ export function SettingsView({
 
   const handleTestVoice = async () => {
     if (isDemoMode) {
-      onToast('info', 'Sign in with Google to test Bulbul v4 Flash audio output.');
+      onToast('info', t.validation.signInRequired);
       return;
     }
     setTestingVoice(true);
     try {
-      const sampleText =
-        preferences.preferredLanguage === 'hi-IN'
-          ? 'नमस्ते, मैं टास्कसाथी हूँ। छोटे कदम, असली प्रगति।'
-          : 'Hello! I am TaskSaathi. Small steps, real progress.';
+      const sampleText = activeLanguageMeta.voicePreviewSample;
       const res = await synthesizeSpeech({
         text: sampleText,
         language_code: preferences.preferredLanguage,
         speaker: preferences.ttsSpeaker,
+        pace: playbackSpeed,
       });
       let bytes: Uint8Array<ArrayBuffer>;
       try {
@@ -118,27 +127,27 @@ export function SettingsView({
       audio.onended = () => URL.revokeObjectURL(url);
       await audio.play();
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Voice test failed.');
+      onToast('error', err instanceof Error ? err.message : t.errors.voiceFailed);
     } finally {
       setTestingVoice(false);
     }
   };
 
   return (
-    <div className="space-y-6 max-w-4xl">
+    <div className="space-y-6 max-w-5xl">
       <div>
         <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-          Settings
+          {t.settings.title}
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-          Manage your profile, language, voice output, theme, reminders, and account data.
+          {t.settings.subtitle}
         </p>
       </div>
 
       {/* Profile & Account */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
         <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100 mb-4">
-          Account &amp; Profile
+          {t.settings.accountHeading}
         </h2>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-4 min-w-0">
@@ -171,7 +180,7 @@ export function SettingsView({
               className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-medium whitespace-nowrap"
             >
               <LogOut className="w-4 h-4" />
-              Sign Out
+              {t.app.signOut}
             </button>
           ) : (
             <button
@@ -179,7 +188,7 @@ export function SettingsView({
               onClick={onSignInGoogle}
               className="inline-flex items-center justify-center px-4 py-2 rounded-xl bg-violet-700 hover:bg-violet-800 text-white text-sm font-medium whitespace-nowrap"
             >
-              Sign in with Google
+              {t.auth.googleBtn}
             </button>
           )}
         </div>
@@ -187,13 +196,18 @@ export function SettingsView({
 
       {/* Appearance & Language */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
-        <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-          Appearance, Language &amp; Voice
-        </h2>
+        <div>
+          <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+            {t.settings.languageHeading}
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            {t.settings.languageDesc}
+          </p>
+        </div>
 
         <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-100 dark:border-slate-800">
           <div>
-            <p className="text-sm font-medium text-slate-900 dark:text-slate-100">Theme</p>
+            <p className="text-sm font-medium text-slate-900 dark:text-slate-100">{t.settings.appearanceHeading}</p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Switch between light neutral and deep slate dark mode
             </p>
@@ -209,7 +223,7 @@ export function SettingsView({
               }`}
             >
               <Sun className="w-3.5 h-3.5" />
-              Light
+              {t.settings.lightMode}
             </button>
             <button
               type="button"
@@ -221,15 +235,15 @@ export function SettingsView({
               }`}
             >
               <Moon className="w-3.5 h-3.5" />
-              Dark
+              {t.settings.darkMode}
             </button>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
             <label htmlFor="pref-lang" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-              Preferred language
+              {t.nav.languageLabel}
             </label>
             <select
               id="pref-lang"
@@ -237,9 +251,9 @@ export function SettingsView({
               onChange={(e) => onUpdatePreferences({ preferredLanguage: e.target.value as SupportedLanguageCode })}
               className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-violet-600"
             >
-              {LANGUAGE_OPTIONS.map((l) => (
+              {MULTILINGUAL_LANGUAGES.map((l) => (
                 <option key={l.code} value={l.code}>
-                  {l.label}
+                  {l.nativeName} ({l.englishName})
                 </option>
               ))}
             </select>
@@ -247,7 +261,7 @@ export function SettingsView({
 
           <div>
             <label htmlFor="pref-speaker" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-              Bulbul voice persona
+              {t.settings.voiceLabel}
             </label>
             <select
               id="pref-speaker"
@@ -255,18 +269,36 @@ export function SettingsView({
               onChange={(e) => onUpdatePreferences({ ttsSpeaker: e.target.value as BulbulSpeakerId })}
               className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-violet-600"
             >
-              {VERIFIED_SPEAKERS.map((sp) => (
+              {recommendedSpeakers.map((sp) => (
                 <option key={sp.id} value={sp.id}>
                   {sp.label}
                 </option>
               ))}
             </select>
           </div>
+
+          <div>
+            <label htmlFor="pref-speed" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+              {t.settings.speedLabel}
+            </label>
+            <select
+              id="pref-speed"
+              value={String(playbackSpeed)}
+              onChange={(e) => setPlaybackSpeed(Number(e.target.value))}
+              className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-violet-600"
+            >
+              <option value="0.75">0.75x (Slow)</option>
+              <option value="1">1.0x (Normal)</option>
+              <option value="1.25">1.25x (Brisk)</option>
+              <option value="1.5">1.5x (Fast)</option>
+            </select>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Test your selected Bulbul v4 Flash speaker in the chosen language.
+          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xl">
+            <span className="font-medium text-slate-700 dark:text-slate-300">{activeLanguageMeta.nativeName}:</span>{' '}
+            &ldquo;{activeLanguageMeta.voicePreviewSample}&rdquo;
           </p>
           <button
             type="button"
@@ -275,10 +307,17 @@ export function SettingsView({
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium whitespace-nowrap disabled:opacity-50"
           >
             <Volume2 className="w-4 h-4" />
-            {testingVoice ? 'Playing...' : 'Test Voice'}
+            {testingVoice ? t.common.loading : t.settings.testVoiceBtn}
           </button>
         </div>
       </section>
+
+      <SarvamIntegrationDashboard
+        isAuthenticated={Boolean(user) && !isDemoMode}
+        onToast={onToast}
+      />
+
+      <LanguageMatrix sarvamConfigured={Boolean(health?.sarvamConfigured)} />
 
       {/* Notifications */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-3">

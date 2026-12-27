@@ -179,6 +179,92 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "taskId", "title", "scheduledFor", "dateKey", "status", "channel", "createdAt", "updatedAt"]
+    },
+    "DocumentSource": {
+      "title": "DocumentSource",
+      "description": "Metadata and extracted summary for an approved user document processed via Document AI (no raw binary blobs).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "filename": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "docType": { "type": "string", "enum": ["syllabus", "assignment", "timetable", "exam_schedule", "project", "meeting_notes", "study_material", "other"] },
+        "subject": { "type": "string", "maxLength": 160 },
+        "jobId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["approved", "indexed"] },
+        "pageCount": { "type": "number" },
+        "chunkCount": { "type": "number" },
+        "summary": { "type": "string", "maxLength": 1500 },
+        "topics": { "type": "array", "description": "Up to 25 extracted topic strings (<=120 chars each)." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "filename", "docType", "subject", "jobId", "status", "pageCount", "chunkCount", "summary", "topics", "createdAt", "updatedAt"]
+    },
+    "KnowledgeChunk": {
+      "title": "KnowledgeChunk",
+      "description": "Owner-isolated semantic memory chunk with page citation and EmbeddingGemma 2 (768-dim) vector.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "sourceKind": { "type": "string", "enum": ["document", "task", "note", "mission_summary"] },
+        "pageNumber": { "type": "number" },
+        "chunkIndex": { "type": "number" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "embeddingModel": { "type": "string", "maxLength": 64 },
+        "embedding": { "type": "array", "description": "Normalized 768-dim float vector from embeddinggemma-2 (or empty list before indexing)." },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "sourceId", "sourceTitle", "sourceKind", "pageNumber", "chunkIndex", "text", "embeddingModel", "embedding", "createdAt"]
+    },
+    "StudyCapsule": {
+      "title": "StudyCapsule",
+      "description": "Metadata and editable script for a saved AI Study Capsule or Progress Story (audio synthesized via Bulbul v4 Flash on demand; no raw media blobs persisted).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceKind": { "type": "string", "enum": ["topic", "mission", "document", "weekly_story"] },
+        "sourceTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "language": {
+          "type": "string",
+          "enum": ["en-IN", "hi-IN", "bn-IN", "gu-IN", "kn-IN", "ml-IN", "mr-IN", "od-IN", "pa-IN", "ta-IN", "te-IN"]
+        },
+        "speaker": {
+          "type": "string",
+          "enum": ["shubh_enhi_ads", "ishita_enhi_companion", "simran_en_customer", "kavya_hi_conversational", "ishita_hi_devotional", "shreya_hi_news"]
+        },
+        "scriptText": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "durationEstimateSec": { "type": "number" },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "sourceKind", "sourceTitle", "title", "language", "speaker", "scriptText", "durationEstimateSec", "isDemo", "createdAt", "updatedAt"]
+    },
+    "DubbingJob": {
+      "title": "DubbingJob",
+      "description": "Owner-isolated metadata for a Content Studio Dubbing API job with explicit user rights attestation and zero raw media persistence.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "mediaType": { "type": "string", "enum": ["video", "audio"] },
+        "sourceLanguage": { "type": "string", "minLength": 2, "maxLength": 16 },
+        "targetLanguages": { "type": "array", "description": "Bounded list of 1..12 target language codes." },
+        "exportOptions": { "type": "array", "description": "Bounded list of 1..5 export artifact types." },
+        "status": { "type": "string", "enum": ["created", "uploaded", "queued", "in_progress", "completed", "failed"] },
+        "progress": { "type": "number" },
+        "currentStep": { "type": "string", "maxLength": 120 },
+        "rightsAttested": { "type": "boolean" },
+        "outputCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "jobId", "jobName", "mediaType", "sourceLanguage", "targetLanguages", "exportOptions", "status", "progress", "currentStep", "rightsAttested", "outputCount", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -205,6 +291,22 @@
     "/reminders/{reminderId}": {
       "schema": { "$ref": "Reminder" },
       "description": "Task reminders tracking scheduled vs delivered vs dismissed status."
+    },
+    "/documentSources/{docId}": {
+      "schema": { "$ref": "DocumentSource" },
+      "description": "Owner-isolated metadata for approved uploaded documents."
+    },
+    "/knowledgeChunks/{chunkId}": {
+      "schema": { "$ref": "KnowledgeChunk" },
+      "description": "Owner-isolated semantic memory chunks and EmbeddingGemma 2 vectors."
+    },
+    "/studyCapsules/{capsuleId}": {
+      "schema": { "$ref": "StudyCapsule" },
+      "description": "Owner-isolated AI Study Capsules and Weekly Progress Stories (script & metadata only)."
+    },
+    "/dubbingJobs/{jobId}": {
+      "schema": { "$ref": "DubbingJob" },
+      "description": "Owner-isolated Content Studio Dubbing API job metadata records."
     }
   }
 }

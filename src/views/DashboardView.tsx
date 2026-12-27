@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { CircularProgress } from '../components/CircularProgress';
 import { VoiceRecorderButton } from '../components/VoiceRecorderButton';
+import { TranslateControl } from '../components/TranslateControl';
+import { useI18n } from '../i18n';
 import type {
   CaptureItem,
   DailyPlanItem,
@@ -87,6 +89,7 @@ export function DashboardView({
   onVoiceCapture,
   onError,
 }: DashboardViewProps) {
+  const { t } = useI18n();
   const [quickTitle, setQuickTitle] = useState('');
   const [addingQuick, setAddingQuick] = useState(false);
 
@@ -281,13 +284,13 @@ export function DashboardView({
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-violet-700 dark:text-violet-400">
-            Mission Control &middot; {formatCurrentDateLabel()}
+            {t.dashboard.title} &middot; {formatCurrentDateLabel()}
           </p>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white mt-0.5">
             {formatGreeting(userName)}
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            From voice, documents and ideas to a completed daily plan.
+            {t.dashboard.subtitle}
           </p>
         </div>
 
@@ -304,7 +307,7 @@ export function DashboardView({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
           >
             <FileUp className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-            Import doc
+            {t.nav.capture}
           </button>
           <button
             type="button"
@@ -312,7 +315,7 @@ export function DashboardView({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-violet-700 hover:bg-violet-800 text-white text-xs font-semibold transition-colors whitespace-nowrap"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            Replan day
+            {t.dashboard.replanAction}
           </button>
         </div>
       </div>
@@ -347,6 +350,16 @@ export function DashboardView({
                 ? `You have ${stats.unprocessedCaptures.length} unprocessed capture${stats.unprocessedCaptures.length === 1 ? '' : 's'} waiting in Capture Inbox and ${stats.focusMinutesToday} minutes of focus logged today.`
                 : `You have logged ${stats.focusMinutesToday} minutes of deep focus today and completed ${stats.completedTodayCount} mission${stats.completedTodayCount === 1 ? '' : 's'}.`}
           </p>
+
+          {cachedBriefing?.briefing && (
+            <div className="bg-white/95 dark:bg-slate-900 rounded-xl px-3 py-1.5 text-slate-900 dark:text-slate-100 inline-block max-w-full">
+              <TranslateControl
+                text={`${cachedBriefing.headline}\n${cachedBriefing.briefing}`}
+                isDemoMode={isDemoMode}
+                label={t.common.translate}
+              />
+            </div>
+          )}
 
           {cachedBriefing?.focusTip && (
             <p className="text-xs text-blue-300">

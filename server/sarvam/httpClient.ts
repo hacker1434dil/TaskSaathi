@@ -56,7 +56,7 @@ export interface SarvamRequestOptions {
   timeoutMs?: number;
   allowQuery?: boolean;
   retryTransient?: boolean;
-  authMode?: 'subscription_key' | 'bearer_managed_agents';
+  authMode?: 'subscription_key' | 'bearer_managed_agents' | 'x_api_key';
 }
 
 /**
@@ -87,9 +87,13 @@ export async function requestSarvamApi(options: SarvamRequestOptions): Promise<g
           Authorization: `Bearer ${apiKey}`,
           'X-Panja-Origin': 'managed_agents',
         }
-      : {
-          'api-subscription-key': apiKey,
-        };
+      : options.authMode === 'x_api_key'
+        ? {
+            'X-API-Key': apiKey,
+          }
+        : {
+            'api-subscription-key': apiKey,
+          };
 
   const timeoutMs = Math.max(2_000, Math.min(60_000, options.timeoutMs ?? 30_000));
   const maxAttempts = options.retryTransient ? 2 : 1;

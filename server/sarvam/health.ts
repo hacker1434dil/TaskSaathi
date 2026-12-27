@@ -89,13 +89,16 @@ export function getIntegrationHealthReport(): {
       configured,
       setupRequired: !configured,
       missingEnvVars,
+      configRequirements: entry.configRequirements,
       lastVerifiedAt,
       lastErrorCategory,
       quotaTier: entry.quotaTier,
       apiEndpoint: entry.apiEndpoint,
       backendModule: entry.backendModule,
       frontendFeature: entry.frontendFeature,
+      supportedLanguages: entry.supportedLanguages,
       verificationTest: entry.verificationTest,
+      docsUrl: entry.docsUrl,
     };
   });
 

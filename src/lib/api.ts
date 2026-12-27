@@ -2,8 +2,15 @@ import { auth } from './firebase';
 import type {
   BulbulSpeakerId,
   CoachResponse,
+  DocumentExtractionResult,
+  DocumentPageText,
   HealthStatus,
+  IntelligenceDocType,
+  KnowledgeChunkRecord,
+  MissionPlanGenerationResult,
   PlanSlot,
+  PrismDecisionEvaluation,
+  SemanticSearchHit,
   SupportedLanguageCode,
   TaskItem,
   VoiceInterpretation,
@@ -20,7 +27,7 @@ export class ApiError extends Error {
   }
 }
 
-async function getAuthHeaders(): Promise<Record<string, string>> {
+export async function getAuthHeaders(): Promise<Record<string, string>> {
   const user = auth.currentUser;
   if (!user) {
     throw new ApiError('Please sign in with Google to use AI and voice features.', 'UNAUTHORIZED', 401);
@@ -218,7 +225,8 @@ export async function transcribeAudio(
   audioBlob: Blob,
   mode: 'transcribe' | 'translate' | 'verbatim' | 'translit' | 'codemix' = 'transcribe',
   languageCode: string = 'unknown',
-  durationSeconds?: number
+  durationSeconds?: number,
+  keyterms?: string[]
 ): Promise<{
   requestId: string;
   transcript: string;
@@ -240,6 +248,9 @@ export async function transcribeAudio(
   if (typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) && durationSeconds > 0) {
     form.append('duration_seconds', String(durationSeconds));
   }
+  if (keyterms && keyterms.length > 0) {
+    form.append('keyterms', JSON.stringify(keyterms.slice(0, 50)));
+  }
 
   return fetchJsonWithTimeout('/api/voice/transcribe', {
     method: 'POST',
@@ -248,16 +259,125 @@ export async function transcribeAudio(
   });
 }
 
+export async function dictateAudio(params: {
+  audioBlob: Blob;
+  languageCode?: string;
+  durationSeconds?: number;
+  context?: string;
+  contextReference?: string;
+  vocabulary?: string[];
+  style?: string;
+  outputRules?: string;
+}): Promise<{
+  requestId: string;
+  model: string;
+  rawTranscript: string;
+  text: string;
+  languageCode: string | null;
+  degraded: boolean;
+}> {
+  const headers = await getAuthHeaders();
+  const form = new FormData();
+  const ext = params.audioBlob.type.includes('wav')
+    ? 'wav'
+    : params.audioBlob.type.includes('mp4')
+      ? 'm4a'
+      : params.audioBlob.type.includes('ogg')
+        ? 'ogg'
+        : 'webm';
+  form.append('file', params.audioBlob, `dictation.${ext}`);
+  form.append('language_code', params.languageCode || 'auto');
+  if (typeof params.durationSeconds === 'number' && Number.isFinite(params.durationSeconds) && params.durationSeconds > 0) {
+    form.append('duration_seconds', String(params.durationSeconds));
+  }
+  if (params.context?.trim()) {
+    form.append('context', params.context.trim().slice(0, 2000));
+  }
+  if (params.contextReference?.trim()) {
+    form.append('context_reference', params.contextReference.trim().slice(0, 2000));
+  }
+  if (params.vocabulary && params.vocabulary.length > 0) {
+    form.append('vocabulary', JSON.stringify(params.vocabulary.slice(0, 200)));
+  }
+  if (params.style?.trim()) {
+    form.append('style', params.style.trim().slice(0, 400));
+  }
+  if (params.outputRules?.trim()) {
+    form.append('output_rules', params.outputRules.trim().slice(0, 400));
+  }
+
+  return fetchJsonWithTimeout('/api/voice/dictate', {
+    method: 'POST',
+    headers,
+    body: form,
+  });
+}
+
+export async function translateTextCached(params: {
+  input: string;
+  sourceLanguageCode: SupportedLanguageCode | 'auto';
+  targetLanguageCode: SupportedLanguageCode;
+  model: 'mayura:v1' | 'sarvam-translate:v1';
+  mode?: 'formal' | 'modern-colloquial' | 'classic-colloquial' | 'code-mixed';
+  numeralsFormat?: 'international' | 'native';
+  outputScript?: 'fully-native' | 'roman' | 'spoken-form-in-native';
+}): Promise<{
+  model: string;
+  translatedText: string;
+  sourceLanguageCode: string;
+  targetLanguageCode: string;
+  cached: boolean;
+}> {
+  const { getCachedTranslation, setCachedTranslation } = await import('./translationCache');
+  const trimmed = params.input.trim();
+  const cached = getCachedTranslation({ ...params, input: trimmed });
+  if (cached) {
+    return {
+      model: cached.model,
+      translatedText: cached.translatedText,
+      sourceLanguageCode: cached.sourceLanguageCode,
+      targetLanguageCode: cached.targetLanguageCode,
+      cached: true,
+    };
+  }
+
+  const headers = await getAuthHeaders();
+  const res = await fetchJsonWithTimeout<{
+    model: string;
+    translatedText: string;
+    sourceLanguageCode: string;
+    targetLanguageCode: string;
+    cached: boolean;
+  }>('/api/integrations/sarvam/translate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ ...params, input: trimmed }),
+  });
+
+  setCachedTranslation(
+    { ...params, input: trimmed },
+    {
+      model: res.model,
+      translatedText: res.translatedText,
+      sourceLanguageCode: res.sourceLanguageCode,
+      targetLanguageCode: res.targetLanguageCode,
+    }
+  );
+  return res;
+}
+
 export async function synthesizeSpeech(body: {
   text: string;
   language_code: SupportedLanguageCode;
   speaker: BulbulSpeakerId;
+  pace?: number;
 }): Promise<{
   requestId: string;
   audioBase64: string;
   mimeType: string;
   languageCode: string;
   speaker: string;
+  pace?: number;
 }> {
   const headers = await getAuthHeaders();
   return fetchJsonWithTimeout('/api/voice/speak', {
@@ -337,5 +457,280 @@ export async function generateMissionBriefing(body: {
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   });
+}
+
+// ---------- Document-to-Mission Intelligence Client API ----------
+
+export interface DocChunkDraftPayload {
+  pageNumber: number;
+  chunkIndex: number;
+  text: string;
+}
+
+export async function uploadIntelligenceDocument(
+  file: File,
+  languageCode: SupportedLanguageCode,
+  operation: 'parse' | 'extract' | 'split' | 'classify' = 'parse'
+): Promise<
+  | {
+      mode: 'text_ready';
+      filename: string;
+      pages: DocumentPageText[];
+      chunks: DocChunkDraftPayload[];
+    }
+  | {
+      mode: 'doc_ai_job';
+      jobId: string;
+      status: string;
+      operation: string;
+      filename: string;
+    }
+> {
+  const headers = await getAuthHeaders();
+  const form = new FormData();
+  form.append('file', file);
+  form.append('operation', operation);
+  form.append('language_code', languageCode);
+
+  return fetchJsonWithTimeout(
+    '/api/doc-intelligence/upload',
+    {
+      method: 'POST',
+      headers,
+      body: form,
+    },
+    60_000
+  );
+}
+
+export async function pollDocAiJobStatus(jobId: string): Promise<{
+  jobId: string;
+  status: string;
+  raw: Record<string, unknown>;
+}> {
+  const headers = await getAuthHeaders();
+  return fetchJsonWithTimeout(
+    `/api/doc-intelligence/jobs/${encodeURIComponent(jobId)}/status`,
+    { method: 'GET', headers },
+    20_000
+  );
+}
+
+export async function extractFromCompletedDocJob(
+  jobId: string,
+  body: {
+    filename: string;
+    todayDate: string;
+    language: SupportedLanguageCode;
+    hintDocType?: IntelligenceDocType;
+  }
+): Promise<{ extraction: DocumentExtractionResult; chunks: DocChunkDraftPayload[] }> {
+  const headers = await getAuthHeaders();
+  return fetchJsonWithTimeout(
+    `/api/doc-intelligence/jobs/${encodeURIComponent(jobId)}/extract`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    },
+    60_000
+  );
+}
+
+export async function extractFromDocumentText(body: {
+  text: string;
+  filename: string;
+  todayDate: string;
+  language: SupportedLanguageCode;
+  hintDocType?: IntelligenceDocType;
+}): Promise<{ extraction: DocumentExtractionResult; chunks: DocChunkDraftPayload[] }> {
+  const headers = await getAuthHeaders();
+  return fetchJsonWithTimeout(
+    '/api/doc-intelligence/extract-text',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    },
+    60_000
+  );
+}
+
+export async function generateChunkEmbeddings(
+  items: Array<{ title: string; text: string; pageNumber: number; chunkIndex: number }>
+): Promise<{ model: string; vectors: number[][]; count: number }> {
+  const headers = await getAuthHeaders();
+  return fetchJsonWithTimeout(
+    '/api/doc-intelligence/embeddings',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify({ items }),
+    },
+    45_000
+  );
+}
+
+export async function searchSemanticMemory(body: {
+  query: string;
+  topK?: number;
+  chunks: Array<
+    Pick<
+      KnowledgeChunkRecord,
+      'id' | 'ownerId' | 'sourceId' | 'sourceTitle' | 'sourceKind' | 'pageNumber' | 'text' | 'embedding'
+    >
+  >;
+}): Promise<{ query: string; hits: SemanticSearchHit[] }> {
+  const headers = await getAuthHeaders();
+  return fetchJsonWithTimeout(
+    '/api/doc-intelligence/search',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    },
+    30_000
+  );
+}
+
+export async function evaluateWithPrism(body: {
+  todayDate: string;
+  workdayStart: string;
+  workdayEnd: string;
+  existingTaskTitles: string[];
+  candidates: Array<{
+    id: string;
+    title: string;
+    description: string;
+    dueDate: string;
+    estimatedMinutes: number;
+    category: string;
+  }>;
+}): Promise<{ evaluations: PrismDecisionEvaluation[] }> {
+  const headers = await getAuthHeaders();
+  return fetchJsonWithTimeout(
+    '/api/doc-intelligence/prism-evaluate',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    },
+    60_000
+  );
+}
+
+export async function generateDocumentMissionPlan(body: {
+  targetDate: string;
+  availableStart: string;
+  availableEnd: string;
+  breakMinutes: number;
+  language: SupportedLanguageCode;
+  approvedTasks: Array<{
+    title: string;
+    priority: 'high' | 'medium' | 'low';
+    dueDate: string;
+    estimatedMinutes: number;
+    requiredAction: string;
+    prismNote?: string;
+  }>;
+  semanticContext: Array<{ sourceTitle: string; pageNumber: number; text: string }>;
+}): Promise<{ plan: MissionPlanGenerationResult }> {
+  const headers = await getAuthHeaders();
+  return fetchJsonWithTimeout(
+    '/api/doc-intelligence/generate-plan',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    },
+    55_000
+  );
+}
+
+// ---------- Sarvam Ecosystem Integration Dashboard API ----------
+
+export type SarvamProductConfigState =
+  | 'verified'
+  | 'configured_unverified'
+  | 'setup_required'
+  | 'error';
+
+export interface SarvamProductHealthItem {
+  id: string;
+  productName: string;
+  capability: string;
+  configState: SarvamProductConfigState;
+  configured: boolean;
+  setupRequired: boolean;
+  missingEnvVars: string[];
+  configRequirements: string[];
+  lastVerifiedAt: string | null;
+  lastErrorCategory: string;
+  quotaTier: 'standard' | 'media' | 'doc' | 'agent';
+  apiEndpoint: string;
+  backendModule: string;
+  frontendFeature: string;
+  supportedLanguages: string;
+  verificationTest: string;
+  docsUrl: string;
+}
+
+export interface SarvamQuotaSnapshotItem {
+  tier: 'standard' | 'media' | 'doc' | 'agent';
+  usedToday: number;
+  limitPerDay: number;
+  remaining: number;
+}
+
+export interface SarvamIntegrationHealthReport {
+  checkedAt: string;
+  products: SarvamProductHealthItem[];
+  summary: {
+    total: number;
+    verified: number;
+    configuredUnverified: number;
+    setupRequired: number;
+    errored: number;
+  };
+  usage: SarvamQuotaSnapshotItem[];
+}
+
+export interface SarvamProductVerificationResponse {
+  productId: string;
+  verified: boolean;
+  setupRequired: boolean;
+  missingEnvVars: string[];
+  latencyMs: number;
+  probeSummary: string;
+  product: SarvamProductHealthItem;
+}
+
+export async function fetchSarvamIntegrationHealth(): Promise<SarvamIntegrationHealthReport> {
+  const headers = await getAuthHeaders();
+  return fetchJsonWithTimeout<SarvamIntegrationHealthReport>(
+    '/api/integrations/sarvam/health',
+    { method: 'GET', headers },
+    15_000
+  );
+}
+
+export async function verifySarvamIntegration(
+  productId: string
+): Promise<SarvamProductVerificationResponse> {
+  const headers = await getAuthHeaders();
+  return fetchJsonWithTimeout<SarvamProductVerificationResponse>(
+    `/api/integrations/sarvam/verify/${encodeURIComponent(productId)}`,
+    { method: 'POST', headers },
+    50_000
+  );
+}
+
+export async function fetchLanguageVerificationReport() {
+  const headers = await getAuthHeaders();
+  return fetchJsonWithTimeout<import('./languageVerification').LanguageVerificationReport>(
+    '/api/integrations/sarvam/language-report',
+    { method: 'GET', headers },
+    15_000
+  );
 }
 

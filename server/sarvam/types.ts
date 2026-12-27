@@ -41,6 +41,7 @@ export interface SarvamRegistryEntry {
   apiEndpoint: string;
   backendModule: string;
   frontendFeature: string;
+  supportedLanguages: string;
   verificationTest: string;
   configRequirements: ReadonlyArray<string>;
   docsUrl: string;
@@ -56,13 +57,16 @@ export interface SarvamProductHealth {
   configured: boolean;
   setupRequired: boolean;
   missingEnvVars: string[];
+  configRequirements: ReadonlyArray<string>;
   lastVerifiedAt: string | null;
   lastErrorCategory: SarvamErrorCategory;
   quotaTier: SarvamQuotaTier;
   apiEndpoint: string;
   backendModule: string;
   frontendFeature: string;
+  supportedLanguages: string;
   verificationTest: string;
+  docsUrl: string;
 }
 
 export interface SarvamQuotaSnapshot {
@@ -111,6 +115,7 @@ export interface TranslateRequest {
   model: 'mayura:v1' | 'sarvam-translate:v1';
   mode?: 'formal' | 'modern-colloquial' | 'classic-colloquial' | 'code-mixed';
   numeralsFormat?: 'international' | 'native';
+  outputScript?: 'fully-native' | 'roman' | 'spoken-form-in-native';
 }
 
 export interface TranslateResponse {
@@ -128,6 +133,7 @@ export interface DictateRequest {
   languageCode?: string;
   mode?: 'codemix' | 'translit';
   context?: string;
+  contextReference?: string;
   style?: string;
   vocabulary?: string[];
   outputRules?: string;
@@ -135,8 +141,13 @@ export interface DictateRequest {
 
 export interface DictateResponse {
   requestId: string;
+  model: string;
+  /** Raw unchanged speech transcript (keeps fillers, repeats, false starts). */
+  rawTranscript: string;
+  /** Polished, ready-to-use dictated text. */
   text: string;
   languageCode: string | null;
+  degraded: boolean;
 }
 
 export type DocAiOperation = 'parse' | 'extract' | 'split' | 'classify';
@@ -153,11 +164,16 @@ export interface DocAiJobStatusResponse {
   raw: Record<string, unknown>;
 }
 
+export type DubbingExportOption = 'video' | 'audio' | 'audio_vocals' | 'srt' | 'vtt';
+
 export interface DubbingJobCreateRequest {
   name: string;
   sourceLanguage: string;
   targetLanguages: string[];
   mediaType?: 'video' | 'audio';
+  exportOptions?: DubbingExportOption[];
+  rightsAttested: boolean;
+  presetSpeaker?: string;
 }
 
 export interface DubbingJobCreateResponse {
@@ -166,6 +182,24 @@ export interface DubbingJobCreateResponse {
   /** Returned only after passing strict signed-transfer URL validation. */
   uploadUrl: string | null;
   status: string;
+  voiceCloning: false;
+}
+
+export interface DubbingLiveStatusNormalized {
+  jobId: string;
+  status: 'created' | 'uploaded' | 'queued' | 'in_progress' | 'completed' | 'failed' | string;
+  progress: number;
+  currentStep: string;
+  errorMessage: string | null;
+  raw: Record<string, unknown>;
+}
+
+export interface DubbingExportArtifact {
+  targetLanguage: string;
+  exportType: string;
+  status: string;
+  downloadUrl: string | null;
+  validated: boolean;
 }
 
 export interface ManagedAgentSummary {
@@ -178,5 +212,85 @@ export interface VoiceAgentHealthSummary {
   orgConfigured: boolean;
   workspaceConfigured: boolean;
   agentIdConfigured: boolean;
+  apiKeyConfigured?: boolean;
+  ready?: boolean;
+  missingEnvVars?: string[];
   endpointBase: string;
 }
+
+export type SafeAgentToolName =
+  | 'getTodayTasks'
+  | 'getUpcomingDeadlines'
+  | 'searchUserDocuments'
+  | 'generateDailyPlan'
+  | 'createTaskDraft'
+  | 'proposeScheduleChange'
+  | 'getProgressSummary';
+
+export type AgentProposalKind = 'create_task' | 'schedule_change';
+
+export interface AgentProposalRecord {
+  id: string;
+  ownerId: string;
+  kind: AgentProposalKind;
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  title: string;
+  summary: string;
+  requiresConfirmation: true;
+  createdAt: string;
+  expiresAt: string;
+  resolvedAt?: string;
+  payload: Record<string, unknown>;
+}
+
+export interface AgentToolExecutionResult {
+  tool: SafeAgentToolName;
+  ok: true;
+  ownerId: string;
+  requiresConfirmation: boolean;
+  summary: string;
+  data: Record<string, unknown>;
+  proposal?: AgentProposalRecord;
+}
+
+export interface VoiceAgentSessionConfigResponse {
+  ready: boolean;
+  setupRequired: boolean;
+  missingEnvVars: string[];
+  runtimeProxyBaseUrl: string;
+  orgId: string | null;
+  workspaceId: string | null;
+  appId: string | null;
+  embedPackage: string;
+  embedDocsUrl: string;
+}
+
+export interface ManagedAgentConfigSummary {
+  ready: boolean;
+  setupRequired: boolean;
+  missingEnvVars: string[];
+  apiKeyConfigured: boolean;
+  agentIdConfigured: boolean;
+  endpointBase: string;
+  docsUrl: string;
+}
+
+export interface ManagedOperatorTurnResult {
+  conversationId: string;
+  responseId: string | null;
+  status: string;
+  assistantText: string;
+  events: Array<{ type: string; summary: string }>;
+  pendingApprovals: Array<Record<string, unknown>>;
+  raw: Record<string, unknown>;
+}
+
+export interface ManagedAgentScheduleInput {
+  name: string;
+  cronExpression: string;
+  timezone: string;
+  promptTemplate: string;
+  overlapPolicy: 'skip' | 'buffer_one' | 'allow';
+  maxRuntimeSec: number;
+}
+

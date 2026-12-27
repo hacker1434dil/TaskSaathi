@@ -1,4 +1,4 @@
-import type { FocusSessionItem, TaskItem } from '../types';
+import type { FocusSessionItem, TaskItem } from '../types.ts';
 
 export function toDateKey(date: Date): string {
   const y = date.getFullYear();

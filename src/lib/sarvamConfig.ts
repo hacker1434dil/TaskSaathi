@@ -126,6 +126,9 @@ export const SARVAM_ECOSYSTEM_ENDPOINTS = Object.freeze({
   dubbingJobs: `${SARVAM_ALLOWED_ORIGIN}/dubbing/jobs`,
   managedAgentsList: `${SARVAM_MANAGED_AGENTS_ORIGIN}/v2/agents`,
   managedAgentsConversations: `${SARVAM_MANAGED_AGENTS_ORIGIN}/v1/conversations`,
+  managedAgentsResponses: `${SARVAM_MANAGED_AGENTS_ORIGIN}/v1/responses`,
+  managedAgentsApprovals: `${SARVAM_MANAGED_AGENTS_ORIGIN}/v1/approvals`,
+  managedAgentsCrons: `${SARVAM_MANAGED_AGENTS_ORIGIN}/v1/crons`,
 } as const);
 
 export const SARVAM_SERVICE_PATH_PATTERNS: Record<SarvamHostGroup, ReadonlyArray<RegExp>> = {
@@ -144,10 +147,14 @@ export const SARVAM_SERVICE_PATH_PATTERNS: Record<SarvamHostGroup, ReadonlyArray
   ],
   apps: [
     /^\/api\/(app-authoring|sarvam-kb|scheduling|outbounds|analytics|evals)\/v1\/orgs\/[a-zA-Z0-9_-]{1,128}\/workspaces\/[a-zA-Z0-9_-]{1,128}(\/[a-zA-Z0-9_-]{1,128})*$/,
+    /^\/api\/app-runtime\/orgs\/[a-zA-Z0-9_-]{1,128}\/workspaces\/[a-zA-Z0-9_-]{1,128}\/apps\/[a-zA-Z0-9_-]{1,128}\/url$/,
   ],
   managed_agents: [
-    /^\/v2\/agents(\/[a-zA-Z0-9_-]{1,128})?$/,
-    /^\/v1\/conversations(\/[a-zA-Z0-9_-]{1,128}(\/messages)?)?$/,
+    /^\/v2\/agents(\/[a-zA-Z0-9_-]{1,128}(\/schedules(\/[a-zA-Z0-9_-]{1,128})?)?)?$/,
+    /^\/v1\/conversations(\/[a-zA-Z0-9_-]{1,128}(\/(messages|approvals|turns))?)?$/,
+    /^\/v1\/responses$/,
+    /^\/v1\/approvals\/[a-zA-Z0-9_-]{1,128}$/,
+    /^\/v1\/crons(\/[a-zA-Z0-9_-]{1,128}(\/(trigger|pause|resume))?)?$/,
   ],
 };
 
@@ -262,6 +269,79 @@ export function buildVoiceAgentsUrl(
   }`;
   return parseAndValidateSarvamServiceUrl(full, 'apps').href;
 }
+
+/**
+ * Builds the official Sarvam Voice Agents runtime signed-WebSocket URL endpoint
+ * used by `@sarvam/voice-agents-sdk` (`GET /api/app-runtime/orgs/{org}/workspaces/{ws}/apps/{app}/url`).
+ */
+export function buildVoiceAgentRuntimeUrl(
+  orgId: string,
+  workspaceId: string,
+  appId: string,
+  params?: { interactionType?: 'call' | 'text'; version?: number }
+): string {
+  const safeOrg = sanitizeSarvamPathId(orgId, 'orgId');
+  const safeWorkspace = sanitizeSarvamPathId(workspaceId, 'workspaceId');
+  const safeApp = sanitizeSarvamPathId(appId, 'appId');
+  const qs = new URLSearchParams();
+  if (params?.interactionType === 'call' || params?.interactionType === 'text') {
+    qs.set('interaction_type', params.interactionType);
+  }
+  if (typeof params?.version === 'number' && Number.isInteger(params.version) && params.version > 0) {
+    qs.set('version', String(params.version));
+  }
+  const suffix = qs.toString();
+  const full = `${SARVAM_APPS_ORIGIN}/api/app-runtime/orgs/${safeOrg}/workspaces/${safeWorkspace}/apps/${safeApp}/url${
+    suffix ? `?${suffix}` : ''
+  }`;
+  return parseAndValidateSarvamServiceUrl(full, 'apps', { allowQuery: Boolean(suffix) }).href;
+}
+
+/**
+ * Validates a signed WebSocket URL returned by the Voice Agents runtime endpoint.
+ * Rejects non-WSS protocols, embedded credentials, non-default ports, and non-Sarvam hosts.
+ */
+export function validateSarvamVoiceWsUrl(rawUrl: string): URL {
+  if (typeof rawUrl !== 'string' || rawUrl.length === 0 || rawUrl !== rawUrl.trim()) {
+    throw new Error('Signed Voice Agent WebSocket URL must be a non-empty trimmed string.');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Signed Voice Agent WebSocket URL is malformed.');
+  }
+  if (parsed.protocol !== 'wss:') {
+    throw new Error(`Signed Voice Agent WebSocket URL must use WSS protocol, got "${parsed.protocol}".`);
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error('Signed Voice Agent WebSocket URL must not contain embedded credentials.');
+  }
+  if (parsed.port !== '') {
+    throw new Error(`Signed Voice Agent WebSocket URL must use default port, got "${parsed.port}".`);
+  }
+  if (parsed.hash !== '') {
+    throw new Error('Signed Voice Agent WebSocket URL must not contain fragments.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== 'apps.sarvam.ai' && host !== 'api.sarvam.ai' && !host.endsWith('.sarvam.ai')) {
+    throw new Error(`Unexpected Voice Agent WebSocket hostname: "${host}".`);
+  }
+  return parsed;
+}
+
+export function buildManagedAgentUrl(
+  path: string,
+  options: { allowQuery?: boolean } = {}
+): string {
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  return parseAndValidateSarvamServiceUrl(
+    `${SARVAM_MANAGED_AGENTS_ORIGIN}${normalized}`,
+    'managed_agents',
+    options
+  ).href;
+}
+
 
 /**
  * Separate validator exclusively for pre-signed upload/download URLs returned by Sarvam APIs

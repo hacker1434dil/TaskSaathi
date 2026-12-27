@@ -1,3 +1,4 @@
+import { resolveTranslateModel } from '../../../src/lib/languages.ts';
 import { SARVAM_ECOSYSTEM_ENDPOINTS } from '../../../src/lib/sarvamConfig.ts';
 import { requestSarvamApi, SarvamApiError } from '../httpClient.ts';
 import { getCachedValue, makeCacheKey, setCachedValue } from '../quota.ts';
@@ -17,12 +18,19 @@ export function getTranslateMaxChars(model: TranslateRequest['model']): number {
 /**
  * Shared translation service for both Mayura (`mayura:v1`, <= 1,000 chars)
  * and Sarvam Translate (`sarvam-translate:v1`, <= 2,000 chars).
+ * Automatically routes Odia (`od-IN`) to `sarvam-translate:v1` for guaranteed coverage.
  */
 export async function translateText(params: TranslateRequest): Promise<TranslateResponse> {
-  const maxChars = getTranslateMaxChars(params.model);
+  const effectiveModel = resolveTranslateModel(
+    params.model,
+    params.sourceLanguageCode,
+    params.targetLanguageCode,
+    params.mode
+  );
+  const maxChars = getTranslateMaxChars(effectiveModel);
   if (params.input.length > maxChars) {
     throw new SarvamApiError(
-      `Input exceeds ${maxChars} character limit for ${params.model}.`,
+      `Input exceeds ${maxChars} character limit for ${effectiveModel}.`,
       400,
       'TRANSLATE_INPUT_TOO_LONG',
       'invalid_request'
@@ -30,15 +38,16 @@ export async function translateText(params: TranslateRequest): Promise<Translate
   }
 
   const productId: SarvamProductId =
-    params.model === 'mayura:v1' ? 'mayura' : 'sarvam_translate';
+    effectiveModel === 'mayura:v1' ? 'mayura' : 'sarvam_translate';
 
   const cacheKey = makeCacheKey('sarvam:translate', {
-    model: params.model,
+    model: effectiveModel,
     input: params.input,
     sourceLanguageCode: params.sourceLanguageCode,
     targetLanguageCode: params.targetLanguageCode,
     mode: params.mode ?? 'formal',
     numeralsFormat: params.numeralsFormat ?? 'international',
+    outputScript: params.outputScript ?? 'fully-native',
   });
 
   const cached = getCachedValue<Omit<TranslateResponse, 'cached'>>(cacheKey);
@@ -50,10 +59,17 @@ export async function translateText(params: TranslateRequest): Promise<Translate
     input: params.input,
     source_language_code: params.sourceLanguageCode,
     target_language_code: params.targetLanguageCode,
-    model: params.model,
+    model: effectiveModel,
   };
-  if (params.model === 'mayura:v1' && params.mode) {
-    body.mode = params.mode;
+  if (effectiveModel === 'mayura:v1') {
+    if (params.mode) {
+      body.mode = params.mode;
+    }
+    if (params.outputScript) {
+      body.output_script = params.outputScript;
+    }
+  } else {
+    body.mode = 'formal';
   }
   if (params.numeralsFormat) {
     body.numerals_format = params.numeralsFormat;
@@ -78,7 +94,7 @@ export async function translateText(params: TranslateRequest): Promise<Translate
 
   if (typeof data.translated_text !== 'string') {
     throw new SarvamApiError(
-      `Sarvam ${params.model} returned an invalid translation payload.`,
+      `Sarvam ${effectiveModel} returned an invalid translation payload.`,
       502,
       'INVALID_RESPONSE',
       'invalid_response'
@@ -86,7 +102,7 @@ export async function translateText(params: TranslateRequest): Promise<Translate
   }
 
   const result: Omit<TranslateResponse, 'cached'> = {
-    model: params.model,
+    model: effectiveModel,
     translatedText: data.translated_text,
     sourceLanguageCode: data.source_language_code || params.sourceLanguageCode,
     targetLanguageCode: data.target_language_code || params.targetLanguageCode,

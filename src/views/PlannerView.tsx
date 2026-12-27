@@ -6,6 +6,7 @@ import { formatTimeLabel, todayDateKey } from '../lib/dates';
 import { sanitizeSlots } from '../lib/validation';
 import { recalculateSlotDuration, validateSchedule } from '../lib/planner';
 import { buildReplanPromptFromTasks, buildWeeklyHorizon } from '../lib/missions';
+import { useI18n } from '../i18n';
 
 interface PlannerViewProps {
   tasks?: TaskItem[];
@@ -48,6 +49,7 @@ export function PlannerView({
   onAddSlotsToTasks,
   onToast,
 }: PlannerViewProps) {
+  const { t } = useI18n();
   const [naturalInput, setNaturalInput] = useState('');
   const [deadlines, setDeadlines] = useState('');
   const [availableStart, setAvailableStart] = useState(defaultStart || '09:00');
@@ -225,10 +227,10 @@ export function PlannerView({
             Prioritize &rarr; Plan &rarr; Execute
           </p>
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white mt-0.5">
-            Plan Studio
+            {t.planner.title}
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Turn active missions or natural language into a conflict-free daily schedule. Nothing is saved until you approve.
+            {t.planner.subtitle}
           </p>
         </div>
         {tasks.some((t) => t.status === 'pending') && (

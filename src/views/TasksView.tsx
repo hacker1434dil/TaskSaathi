@@ -34,6 +34,7 @@ import {
   MISSION_STAGE_ORDER,
   resolveTaskStage,
 } from '../lib/missions';
+import { useI18n } from '../i18n';
 
 interface TasksViewProps {
   tasks: TaskItem[];
@@ -75,6 +76,7 @@ export function TasksView({
   onUpdateSubtasks,
   onToast,
 }: TasksViewProps) {
+  const { t } = useI18n();
   const [viewMode, setViewMode] = useState<'board' | 'list'>('board');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -221,13 +223,13 @@ export function TasksView({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-violet-700 dark:text-violet-400">
-            Captured &rarr; Reviewed &rarr; Planned &rarr; In Progress &rarr; Completed
+            {t.stage.captured} &rarr; {t.stage.reviewed} &rarr; {t.stage.planned} &rarr; {t.stage.in_progress} &rarr; {t.stage.completed}
           </p>
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white mt-0.5">
-            Mission Board
+            {t.tasks.title}
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Move missions across stages by clicking arrows or dragging cards. Priority reasons, effort, and sources stay visible.
+            {t.tasks.subtitle}
           </p>
         </div>
 
@@ -264,7 +266,7 @@ export function TasksView({
             className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-violet-700 hover:bg-violet-800 text-white text-sm font-semibold transition-colors whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
-            New Mission
+            {t.tasks.addTask}
           </button>
         </div>
       </div>
@@ -277,7 +279,7 @@ export function TasksView({
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search missions, notes, or sources..."
+            placeholder={t.tasks.searchPlaceholder}
             className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-violet-600"
           />
         </div>
@@ -288,10 +290,10 @@ export function TasksView({
           aria-label="Filter by category"
           className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 outline-none focus:border-violet-600"
         >
-          <option value="all">All categories</option>
+          <option value="all">{t.common.all}</option>
           {TASK_CATEGORIES.map((c) => (
             <option key={c} value={c}>
-              {c}
+              {t.category[c]}
             </option>
           ))}
         </select>
@@ -302,10 +304,10 @@ export function TasksView({
           aria-label="Filter by priority"
           className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 outline-none focus:border-violet-600"
         >
-          <option value="all">All priorities</option>
-          <option value="high">High</option>
-          <option value="medium">Medium</option>
-          <option value="low">Low</option>
+          <option value="all">{t.common.all}</option>
+          <option value="high">{t.priority.high}</option>
+          <option value="medium">{t.priority.medium}</option>
+          <option value="low">{t.priority.low}</option>
         </select>
 
         {viewMode === 'list' && (

@@ -1,46 +1,66 @@
 import { CalendarCheck2, CheckSquare, Compass, Mic, Timer } from 'lucide-react';
 import { useState } from 'react';
+import { LanguageSelector } from './LanguageSelector';
+import { useI18n } from '../i18n';
+import type { SupportedLanguageCode } from '../types';
 
 interface AuthViewProps {
+  language: SupportedLanguageCode;
+  onChangeLanguage: (code: SupportedLanguageCode) => void;
   onSignInGoogle: () => Promise<void>;
   onTryDemo: () => void;
   signingIn: boolean;
   authError: string;
 }
 
-export function AuthView({ onSignInGoogle, onTryDemo, signingIn, authError }: AuthViewProps) {
+export function AuthView({
+  language,
+  onChangeLanguage,
+  onSignInGoogle,
+  onTryDemo,
+  signingIn,
+  authError,
+}: AuthViewProps) {
+  const { t } = useI18n();
   const [imgFailed, setImgFailed] = useState(false);
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
-      <header className="w-full max-w-6xl mx-auto px-6 py-5 flex items-center justify-between gap-8">
+      <header className="w-full max-w-6xl mx-auto px-6 py-5 flex items-center justify-between gap-4">
         <div className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
-          TaskSaathi
+          {t.app.name}
         </div>
-        <button
-          type="button"
-          onClick={onSignInGoogle}
-          disabled={signingIn}
-          className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-sm font-medium hover:bg-slate-800 dark:hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
-        >
-          {signingIn ? 'Signing in...' : 'Sign in'}
-        </button>
+        <div className="flex items-center gap-2.5 shrink-0">
+          <LanguageSelector
+            value={language}
+            onChange={onChangeLanguage}
+            ariaLabel={t.nav.languageLabel}
+            compact
+          />
+          <button
+            type="button"
+            onClick={onSignInGoogle}
+            disabled={signingIn}
+            className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-sm font-medium hover:bg-slate-800 dark:hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+          >
+            {signingIn ? t.common.loading : t.app.signIn}
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 w-full max-w-6xl mx-auto px-6 py-8 lg:py-12 grid lg:grid-cols-12 gap-10 items-stretch">
         <section className="lg:col-span-6 flex flex-col justify-center">
           <p className="text-sm font-medium text-violet-700 dark:text-violet-400 mb-3">
-            Your Multilingual AI Mission Assistant
+            {t.app.tagline}
           </p>
           <h1
             className="font-display text-4xl sm:text-5xl font-bold tracking-tight text-slate-900 dark:text-white leading-[1.08] mb-5"
             style={{ textWrap: 'balance' }}
           >
-            From voice, documents and ideas to a completed daily plan.
+            {t.auth.welcome}
           </h1>
           <p className="text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl mb-7">
-            Turn lecture notes, syllabuses, assignment briefs, timetables, and voice notes into prioritized
-            missions, realistic schedules, and calm focus blocks — built for Indian students and young professionals.
+            {t.auth.subtitle}
           </p>
 
           <p className="text-[11px] font-medium tracking-wide text-slate-500 dark:text-slate-400 uppercase mb-7">
@@ -60,14 +80,14 @@ export function AuthView({ onSignInGoogle, onTryDemo, signingIn, authError }: Au
                   d="M21.8 10.2h-9.8v3.9h5.6c-.2 1.3-1.5 3.9-5.6 3.9-3.4 0-6.1-2.8-6.1-6.2s2.7-6.2 6.1-6.2c1.9 0 3.2.8 3.9 1.5l2.7-2.6C16.9 2.9 14.7 2 12 2 6.5 2 2 6.5 2 12s4.5 10 10 10c5.8 0 9.6-4.1 9.6-9.8 0-.7-.1-1.3-.2-2z"
                 />
               </svg>
-              {signingIn ? 'Connecting to Google...' : 'Continue with Google'}
+              {signingIn ? t.common.loading : t.auth.googleBtn}
             </button>
             <button
               type="button"
               onClick={onTryDemo}
               className="inline-flex items-center justify-center px-5 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-medium transition-colors whitespace-nowrap"
             >
-              Explore Demo Mission Control
+              {t.auth.demoBtn}
             </button>
           </div>
 
@@ -78,36 +98,35 @@ export function AuthView({ onSignInGoogle, onTryDemo, signingIn, authError }: Au
           )}
 
           <p className="text-xs text-slate-500 dark:text-slate-500">
-            Demo mode previews sample missions locally without cloud writes. Sign in with Google to sync your
-            missions, plans, focus history, and Sarvam AI workflows securely.
+            {t.auth.privacyNote}
           </p>
 
           <div className="mt-10 pt-8 border-t border-slate-200 dark:border-slate-800 grid sm:grid-cols-2 gap-5 text-sm">
             <div className="flex items-start gap-3">
               <Mic className="w-4 h-4 text-violet-700 dark:text-violet-400 mt-0.5 shrink-0" />
               <div>
-                <div className="font-medium text-slate-900 dark:text-slate-100">Capture Inbox</div>
+                <div className="font-medium text-slate-900 dark:text-slate-100">{t.nav.capture}</div>
                 <div className="text-slate-500 dark:text-slate-400 text-xs">Voice notes, syllabuses, and assignment text</div>
               </div>
             </div>
             <div className="flex items-start gap-3">
               <CheckSquare className="w-4 h-4 text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" />
               <div>
-                <div className="font-medium text-slate-900 dark:text-slate-100">Mission Board</div>
+                <div className="font-medium text-slate-900 dark:text-slate-100">{t.nav.tasks}</div>
                 <div className="text-slate-500 dark:text-slate-400 text-xs">Move work from Captured through Completed</div>
               </div>
             </div>
             <div className="flex items-start gap-3">
               <CalendarCheck2 className="w-4 h-4 text-violet-700 dark:text-violet-400 mt-0.5 shrink-0" />
               <div>
-                <div className="font-medium text-slate-900 dark:text-slate-100">Plan Studio</div>
+                <div className="font-medium text-slate-900 dark:text-slate-100">{t.nav.planner}</div>
                 <div className="text-slate-500 dark:text-slate-400 text-xs">Realistic daily blocks &amp; 7-day horizon</div>
               </div>
             </div>
             <div className="flex items-start gap-3">
               <Timer className="w-4 h-4 text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" />
               <div>
-                <div className="font-medium text-slate-900 dark:text-slate-100">Focus &amp; Recap Studio</div>
+                <div className="font-medium text-slate-900 dark:text-slate-100">{t.nav.focus}</div>
                 <div className="text-slate-500 dark:text-slate-400 text-xs">Deep work timer with spoken briefings</div>
               </div>
             </div>

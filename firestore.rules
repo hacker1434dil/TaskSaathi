@@ -78,7 +78,7 @@ service cloud.firestore {
         ])
         && data.ownerId is string && data.ownerId == uid && isValidId(data.ownerId)
         && data.preferredLanguage in ['en-IN', 'hi-IN', 'bn-IN', 'gu-IN', 'kn-IN', 'ml-IN', 'mr-IN', 'od-IN', 'pa-IN', 'ta-IN', 'te-IN']
-        && data.ttsSpeaker in ['shubh_enhi_ads', 'simran_en_customer', 'kavya_hi_conversational', 'ishita_hi_devotional']
+        && data.ttsSpeaker in ['shubh_enhi_ads', 'ishita_enhi_companion', 'simran_en_customer', 'kavya_hi_conversational', 'ishita_hi_devotional', 'shreya_hi_news']
         && data.ttsAutoSpeak is bool
         && data.theme in ['light', 'dark']
         && data.notificationsEnabled is bool
@@ -262,6 +262,152 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidTopicList(topics) {
+      return topics is list
+        && topics.size() <= 25
+        && (topics.size() <= 0 || (topics[0] is string && topics[0].size() >= 1 && topics[0].size() <= 120))
+        && (topics.size() <= 1 || (topics[topics.size() - 1] is string && topics[topics.size() - 1].size() >= 1 && topics[topics.size() - 1].size() <= 120));
+    }
+
+    function isValidDocumentSource(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'filename', 'docType', 'subject', 'jobId',
+          'status', 'pageCount', 'chunkCount', 'summary', 'topics',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'filename', 'docType', 'subject', 'jobId',
+          'status', 'pageCount', 'chunkCount', 'summary', 'topics',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.filename is string && data.filename.size() >= 1 && data.filename.size() <= 160
+        && data.docType in ['syllabus', 'assignment', 'timetable', 'exam_schedule', 'project', 'meeting_notes', 'study_material', 'other']
+        && data.subject is string && data.subject.size() <= 160
+        && data.jobId is string && data.jobId.size() <= 128 && data.jobId.matches('^$|^[a-zA-Z0-9_\\-]+$')
+        && data.status in ['approved', 'indexed']
+        && data.pageCount is number && data.pageCount >= 1 && data.pageCount <= 500
+        && data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 200
+        && data.summary is string && data.summary.size() <= 1500
+        && isValidTopicList(data.topics)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmbeddingVector(vec) {
+      return vec is list
+        && (
+          vec.size() == 0
+          || (vec.size() == 768 && vec[0] is number && vec[767] is number)
+        );
+    }
+
+    function isValidKnowledgeChunk(data) {
+      return data.keys().hasAll([
+          'ownerId', 'sourceId', 'sourceTitle', 'sourceKind', 'pageNumber',
+          'chunkIndex', 'text', 'embeddingModel', 'embedding', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'sourceId', 'sourceTitle', 'sourceKind', 'pageNumber',
+          'chunkIndex', 'text', 'embeddingModel', 'embedding', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.sourceId is string && data.sourceId.size() >= 1 && data.sourceId.size() <= 128 && isValidId(data.sourceId)
+        && data.sourceTitle is string && data.sourceTitle.size() >= 1 && data.sourceTitle.size() <= 160
+        && data.sourceKind in ['document', 'task', 'note', 'mission_summary']
+        && data.pageNumber is number && data.pageNumber >= 0 && data.pageNumber <= 500
+        && data.chunkIndex is number && data.chunkIndex >= 0 && data.chunkIndex <= 500
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 1500
+        && data.embeddingModel is string && data.embeddingModel.size() <= 64
+        && isValidEmbeddingVector(data.embedding)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStudyCapsule(data) {
+      return data.keys().hasAll([
+          'ownerId', 'sourceKind', 'sourceTitle', 'title', 'language', 'speaker',
+          'scriptText', 'durationEstimateSec', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'sourceKind', 'sourceTitle', 'title', 'language', 'speaker',
+          'scriptText', 'durationEstimateSec', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.sourceKind in ['topic', 'mission', 'document', 'weekly_story']
+        && data.sourceTitle is string && data.sourceTitle.size() >= 1 && data.sourceTitle.size() <= 160
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.language in ['en-IN', 'hi-IN', 'bn-IN', 'gu-IN', 'kn-IN', 'ml-IN', 'mr-IN', 'od-IN', 'pa-IN', 'ta-IN', 'te-IN']
+        && data.speaker in ['shubh_enhi_ads', 'ishita_enhi_companion', 'simran_en_customer', 'kavya_hi_conversational', 'ishita_hi_devotional', 'shreya_hi_news']
+        && data.scriptText is string && data.scriptText.size() >= 1 && data.scriptText.size() <= 4000
+        && data.durationEstimateSec is number && data.durationEstimateSec >= 1 && data.durationEstimateSec <= 900
+        && data.isDemo is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDubbingTargetCode(code) {
+      return code is string && code in ['hi-IN', 'bn-IN', 'ta-IN', 'te-IN', 'kn-IN', 'ml-IN', 'mr-IN', 'gu-IN', 'pa-IN', 'od-IN', 'as-IN', 'en-IN'];
+    }
+
+    function isValidDubbingTargetList(list) {
+      return list is list
+        && list.size() >= 1 && list.size() <= 12
+        && isValidDubbingTargetCode(list[0])
+        && (list.size() <= 1 || isValidDubbingTargetCode(list[1]))
+        && (list.size() <= 2 || isValidDubbingTargetCode(list[2]))
+        && (list.size() <= 3 || isValidDubbingTargetCode(list[3]))
+        && (list.size() <= 4 || isValidDubbingTargetCode(list[4]))
+        && (list.size() <= 5 || isValidDubbingTargetCode(list[5]))
+        && (list.size() <= 6 || isValidDubbingTargetCode(list[6]))
+        && (list.size() <= 7 || isValidDubbingTargetCode(list[7]))
+        && (list.size() <= 8 || isValidDubbingTargetCode(list[8]))
+        && (list.size() <= 9 || isValidDubbingTargetCode(list[9]))
+        && (list.size() <= 10 || isValidDubbingTargetCode(list[10]))
+        && (list.size() <= 11 || isValidDubbingTargetCode(list[11]));
+    }
+
+    function isValidDubbingExportOpt(opt) {
+      return opt is string && opt in ['video', 'audio', 'audio_vocals', 'srt', 'vtt'];
+    }
+
+    function isValidDubbingExportList(list) {
+      return list is list
+        && list.size() >= 1 && list.size() <= 5
+        && isValidDubbingExportOpt(list[0])
+        && (list.size() <= 1 || isValidDubbingExportOpt(list[1]))
+        && (list.size() <= 2 || isValidDubbingExportOpt(list[2]))
+        && (list.size() <= 3 || isValidDubbingExportOpt(list[3]))
+        && (list.size() <= 4 || isValidDubbingExportOpt(list[4]));
+    }
+
+    function isValidDubbingJob(data) {
+      return data.keys().hasAll([
+          'ownerId', 'jobId', 'jobName', 'mediaType', 'sourceLanguage',
+          'targetLanguages', 'exportOptions', 'status', 'progress',
+          'currentStep', 'rightsAttested', 'outputCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'jobId', 'jobName', 'mediaType', 'sourceLanguage',
+          'targetLanguages', 'exportOptions', 'status', 'progress',
+          'currentStep', 'rightsAttested', 'outputCount', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && isValidId(data.jobId)
+        && data.jobName is string && data.jobName.size() >= 1 && data.jobName.size() <= 160
+        && data.mediaType in ['video', 'audio']
+        && data.sourceLanguage is string && data.sourceLanguage.size() >= 2 && data.sourceLanguage.size() <= 16
+        && isValidDubbingTargetList(data.targetLanguages)
+        && isValidDubbingExportList(data.exportOptions)
+        && data.status in ['created', 'uploaded', 'queued', 'in_progress', 'completed', 'failed']
+        && data.progress is number && data.progress >= 0 && data.progress <= 100
+        && data.currentStep is string && data.currentStep.size() <= 120
+        && data.rightsAttested == true
+        && data.outputCount is number && data.outputCount >= 0 && data.outputCount <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Private user profiles (PII strictly isolated to owner)
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -396,6 +542,86 @@ service cloud.firestore {
           'title', 'scheduledFor', 'dateKey', 'status', 'channel', 'updatedAt'
         ]);
       allow delete: if isValidId(reminderId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+    }
+
+    // Approved Document AI source metadata (owner-isolated; no raw binary blobs)
+    match /documentSources/{docId} {
+      allow get: if isValidId(docId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(docId)
+        && isVerifiedUser()
+        && isValidDocumentSource(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(docId)
+        && isVerifiedUser()
+        && isValidDocumentSource(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'chunkCount', 'summary', 'topics', 'updatedAt'
+        ]);
+      allow delete: if isValidId(docId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+    }
+
+    // Semantic memory chunks & EmbeddingGemma 2 vectors (strictly owner-isolated, immutable text/owner)
+    match /knowledgeChunks/{chunkId} {
+      allow get: if isValidId(chunkId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(chunkId)
+        && isVerifiedUser()
+        && isValidKnowledgeChunk(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(chunkId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+    }
+
+    // Study Capsules & Progress Stories (script & metadata only; owner-isolated)
+    match /studyCapsules/{capsuleId} {
+      allow get: if isValidId(capsuleId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(capsuleId)
+        && isVerifiedUser()
+        && isValidStudyCapsule(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(capsuleId)
+        && isVerifiedUser()
+        && isValidStudyCapsule(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'language', 'speaker', 'scriptText', 'durationEstimateSec', 'updatedAt'
+        ]);
+      allow delete: if isValidId(capsuleId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+    }
+
+    // Content Studio Dubbing Job metadata records (rights-attested & owner-isolated)
+    match /dubbingJobs/{jobId} {
+      allow get: if isValidId(jobId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(jobId)
+        && isVerifiedUser()
+        && isValidDubbingJob(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(jobId)
+        && isVerifiedUser()
+        && isValidDubbingJob(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().jobId == existing().jobId
+        && incoming().rightsAttested == true
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'progress', 'currentStep', 'outputCount', 'updatedAt'
+        ]);
+      allow delete: if isValidId(jobId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
     }
   }
 }

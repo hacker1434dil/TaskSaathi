@@ -9,12 +9,14 @@
     "start": "node server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
+    "postinstall": "rm -rf node_modules/.bin/node node_modules/node",
     "lint": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
-    "test:unit": "tsx --test tests/functional.test.ts tests/security.test.ts tests/sarvam-ecosystem.test.ts",
+    "test:unit": "tsx --test tests/functional.test.ts tests/security.test.ts tests/sarvam-ecosystem.test.ts tests/document-intelligence.test.ts tests/multilingual.test.ts tests/agents.test.ts tests/studio.test.ts tests/integration-dashboard.test.ts",
     "test:api": "node --test tests/api-validation.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "@sarvam/voice-agents-sdk": "^0.0.42",
     "@tailwindcss/vite": "^4.3.3",
     "@types/multer": "^2.3.0",
     "@vitejs/plugin-react": "^6.1.1",

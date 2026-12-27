@@ -11,6 +11,8 @@ import {
 } from '../types';
 import { makeSafeId, todayDateKey } from '../lib/dates';
 import { sanitizeSubtasks, validateTaskInput } from '../lib/validation';
+import { useI18n } from '../i18n';
+import { TranslateControl } from './TranslateControl';
 
 export interface TaskFormPayload {
   title: string;
@@ -29,11 +31,22 @@ interface TaskModalProps {
   open: boolean;
   initialTask: TaskItem | null;
   saving?: boolean;
+  isDemoMode?: boolean;
+  onToast?: (tone: 'success' | 'error' | 'info', text: string) => void;
   onClose: () => void;
   onSave: (payload: TaskFormPayload, taskId?: string) => Promise<void>;
 }
 
-export function TaskModal({ open, initialTask, saving = false, onClose, onSave }: TaskModalProps) {
+export function TaskModal({
+  open,
+  initialTask,
+  saving = false,
+  isDemoMode = false,
+  onToast,
+  onClose,
+  onSave,
+}: TaskModalProps) {
+  const { t } = useI18n();
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [notes, setNotes] = useState('');
@@ -141,12 +154,12 @@ export function TaskModal({ open, initialTask, saving = false, onClose, onSave }
       <div className="w-full max-w-xl my-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl">
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
           <h2 id="task-modal-title" className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
-            {initialTask ? 'Edit Task' : 'New Task'}
+            {initialTask ? t.tasks.editTask : t.tasks.addTask}
           </h2>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close modal"
+            aria-label={t.common.close}
             className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-1"
           >
             <X className="w-5 h-5" />
@@ -272,9 +285,17 @@ export function TaskModal({ open, initialTask, saving = false, onClose, onSave }
           )}
 
           <div>
-            <label htmlFor="task-desc" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-              Description
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label htmlFor="task-desc" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                {t.tasks.descriptionLabel}
+              </label>
+              <TranslateControl
+                text={description}
+                isDemoMode={isDemoMode}
+                onApply={(translated) => setDescription(translated.slice(0, LIMITS.descriptionMax))}
+                onToast={onToast}
+              />
+            </div>
             <textarea
               id="task-desc"
               rows={2}
@@ -287,9 +308,17 @@ export function TaskModal({ open, initialTask, saving = false, onClose, onSave }
           </div>
 
           <div>
-            <label htmlFor="task-notes" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-              Notes
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label htmlFor="task-notes" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                {t.tasks.notesLabel}
+              </label>
+              <TranslateControl
+                text={notes}
+                isDemoMode={isDemoMode}
+                onApply={(translated) => setNotes(translated.slice(0, LIMITS.notesMax))}
+                onToast={onToast}
+              />
+            </div>
             <textarea
               id="task-notes"
               rows={2}
@@ -372,14 +401,14 @@ export function TaskModal({ open, initialTask, saving = false, onClose, onSave }
               disabled={saving}
               className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-medium whitespace-nowrap"
             >
-              Cancel
+              {t.common.cancel}
             </button>
             <button
               type="submit"
               disabled={saving}
               className="px-5 py-2 rounded-lg bg-violet-700 hover:bg-violet-800 text-white text-sm font-medium transition-colors whitespace-nowrap disabled:opacity-60"
             >
-              {saving ? 'Saving...' : initialTask ? 'Save Changes' : 'Create Task'}
+              {saving ? t.common.loading : initialTask ? t.common.save : t.tasks.addTask}
             </button>
           </div>
         </form>

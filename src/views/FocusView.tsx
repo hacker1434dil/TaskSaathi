@@ -13,6 +13,7 @@ import { formatCurrentDateLabel, todayDateKey } from '../lib/dates';
 import { persistFocusSessionSafely } from '../lib/focus';
 import { buildPlainTextRecap } from '../lib/missions';
 import { synthesizeSpeech } from '../lib/api';
+import { useI18n } from '../i18n';
 
 interface FocusViewProps {
   tasks: TaskItem[];
@@ -75,7 +76,9 @@ export function FocusView({
   const [savingSession, setSavingSession] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [backdropFailed, setBackdropFailed] = useState(false);
+  const { t } = useI18n();
   const [recapSpeaking, setRecapSpeaking] = useState(false);
+  const [recapSpeed, setRecapSpeed] = useState<number>(1.0);
   const [copiedRecap, setCopiedRecap] = useState(false);
   const recapAudioRef = useRef<HTMLAudioElement | null>(null);
   const recapUrlRef = useRef<string | null>(null);
@@ -314,6 +317,7 @@ export function FocusView({
         text: spokenScript.slice(0, 1000),
         language_code: language,
         speaker,
+        pace: recapSpeed,
       });
       const binary = atob(res.audioBase64);
       const bytes = new Uint8Array(new ArrayBuffer(binary.length));
@@ -340,10 +344,10 @@ export function FocusView({
           Execute &rarr; Review
         </p>
         <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white mt-0.5">
-          Focus &amp; Recap Studio
+          {t.focus.title}
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-          Clock-accurate Pomodoro timer, persistent focus logs, spoken audio briefings, and shareable daily recaps.
+          {t.focus.subtitle}
         </p>
       </div>
 
@@ -578,10 +582,21 @@ export function FocusView({
               <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-violet-700 dark:text-violet-400" />
                 <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                  Recap &amp; audio briefing
+                  {t.focus.briefingHeading}
                 </h2>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={String(recapSpeed)}
+                  onChange={(e) => setRecapSpeed(Number(e.target.value))}
+                  aria-label={t.voice.speedLabel}
+                  className="px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200"
+                >
+                  <option value="0.75">0.75x</option>
+                  <option value="1">1x</option>
+                  <option value="1.25">1.25x</option>
+                  <option value="1.5">1.5x</option>
+                </select>
                 <button
                   type="button"
                   onClick={() => void handlePlayRecapAudio()}
@@ -593,7 +608,7 @@ export function FocusView({
                   ) : (
                     <Volume2 className="w-3.5 h-3.5" />
                   )}
-                  Listen
+                  {t.focus.speakBriefing}
                 </button>
                 <button
                   type="button"
@@ -601,7 +616,7 @@ export function FocusView({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium whitespace-nowrap"
                 >
                   {copiedRecap ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedRecap ? 'Copied' : 'Copy note'}
+                  {copiedRecap ? t.common.done : t.common.copy}
                 </button>
               </div>
             </div>

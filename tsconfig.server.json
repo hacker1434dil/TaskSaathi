@@ -11,5 +11,5 @@
     "allowImportingTsExtensions": true,
     "isolatedModules": true
   },
-  "include": ["server.ts", "server/**/*.ts", "src/lib/sarvamConfig.ts"]
+  "include": ["server.ts", "server/**/*.ts", "src/lib/sarvamConfig.ts", "src/lib/documentIntelligence.ts", "src/lib/languages.ts", "src/lib/mediaValidation.ts"]
 }
