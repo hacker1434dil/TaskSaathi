@@ -3026,10 +3026,10 @@ async function startServer() {
     distCandidates.find((dir) => fs.existsSync(path.resolve(dir, 'index.html'))) || distCandidates[0];
   const hasDistBuild = fs.existsSync(path.resolve(distPath, 'index.html'));
   const isCloudRun = Boolean(process.env.K_SERVICE || process.env.K_REVISION);
+  const isExplicitDev = process.env.NODE_ENV === 'development';
   const isProd =
     process.env.NODE_ENV === 'production' ||
-    isCloudRun ||
-    (process.env.NODE_ENV !== 'development' && hasDistBuild);
+    (!isExplicitDev && (isCloudRun || hasDistBuild));
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
