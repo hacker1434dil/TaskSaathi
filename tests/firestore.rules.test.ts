@@ -31,7 +31,7 @@ import {
  *
  * Run via:
  *   npm run test:rules
- * (Requires Java 17+ / 21 LTS installed locally or in CI.)
+ * (Requires Java 25+ installed locally or in CI for firebase-tools 16+.)
  */
 
 const DEMO_PROJECT_ID = 'demo-tasksaathi';

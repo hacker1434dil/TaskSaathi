@@ -37,11 +37,11 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Setup Java 21 (Temurin, Java 17+ compatible for Firebase Emulator)
+      - name: Setup Java 25 (Temurin, required by firebase-tools 16+)
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
-          java-version: "21"
+          java-version: "25"
 
       - name: Verify Java runtime
         run: java -version
